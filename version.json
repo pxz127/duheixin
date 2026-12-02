@@ -1,8 +1,8 @@
 {
-  "version": "0.1.1",
+  "version": "0.3.0",
   "kind": "code",
   "url": "https://api.github.com/repos/pxz127/duheixin/contents/duolan_app.py?ref=main",
-  "size": 80588,
-  "sha256": "c38a444aebdfd337ef76b735c718ca6c4516c0b00dfaf1934380bfebae5027ce",
-  "notes": "新增自动更新：开始页右下角提示，按 U 一键升级"
+  "size": 118189,
+  "sha256": "ee4e159331de49e05d99c53fbac21c910e1652cc29c202bf5b301dbe2fd31670",
+  "notes": "顶灯/抛灯/接灯成型，起灯教学，太平灯，火盆与灯座小样片"
 }

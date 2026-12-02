@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-《夺黑心》桌面版 · 非遗滚灯竞技原型
-ruleset_id = duolan-v0.1  （与 index.html、balance-check.py 同一套参数）
+《舞火夺灯》桌面版 · 非遗滚灯竞技 v0.3.0
+ruleset_id = duolan-v0.3  （顶灯姿态、抛灯与接灯、火的语义、起灯教学、
+                         太平灯改名、J 键冲刺、行楷开屏、火盆与灯座小样片）
 
 运行： python duolan_app.py
 依赖： pygame-ce（启动.bat 会自动检查并安装）
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import threading
 import urllib.request
+import webbrowser
 from array import array
 
 import pygame
@@ -37,14 +39,19 @@ if os.environ.get("DUOLAN_NOKEYS") == "1":
     HAS_RAW = False
 
 VK = {
-    "w": 0x57, "a": 0x41, "s": 0x53, "d": 0x44,
+    "w": 0x57, "a": 0x41, "s": 0x53, "d": 0x44, "j": 0x4A,
     "shift": 0x10, "slash": 0xBF, "rctrl": 0xA3,
     # 小键盘 1：NumLock 开时是 VK_NUMPAD1(0x61)，关时退化成 VK_END(0x23)，两个都认
     "numpad1": 0x61, "end": 0x23,
     "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
-    "esc": 0x1B, "enter": 0x0D, "space": 0x20, "2": 0x32,
-    "m": 0x4D, "r": 0x52, "f1": 0x70, "u": 0x55,
+    "esc": 0x1B, "enter": 0x0D, "space": 0x20, "1": 0x31, "2": 0x32, "3": 0x33,
+    "m": 0x4D, "r": 0x52, "f1": 0x70, "u": 0x55, "v": 0x56,
 }
+
+# 开始页那块小样片点开之后跳的地方：央视网《朝闻天下》的非遗滚灯报道，
+# 备选是 B 站上一支讲滚灯"滚而不灭"的科普短片。
+VIDEO_URL = "https://tv.cctv.cn/2025/01/31/VIDEVMdR5vbPqrritIe6IHL0250131.shtml"
+VIDEO_URL_ALT = "https://www.bilibili.com/video/BV1AAtHebE2R/"
 
 
 def key_down(name):
@@ -59,12 +66,13 @@ def key_down(name):
     except Exception:
         return False
 
-RULESET = "duolan-v0.1"
+RULESET = "duolan-v0.3"
 
 # ---------- 自动更新 ----------
 # 更新源就是 GitHub 上这个公开仓库：启动时读 version.json，比本地 APP_VERSION 新，
 # 就在开始页挂一行提示，按 U 拉最新的 duolan_app.py，校验 sha256 后替换并重启。
-APP_VERSION = "0.1.1"
+APP_VERSION = "0.3.0"
+EXPERIMENT = False           # 正式版：启动自检更新，按 U 可手动拉新版
 UPDATE_REPO = "pxz127/duheixin"
 UPDATE_BRANCH = "main"
 UPDATE_FILE = "duolan_app.py"
@@ -226,8 +234,8 @@ CFG = dict(
     start_l=(320, 450),
     start_r=(1280, 450),
 
-    player_r=18,
-    lantern_r=30,
+    player_r=19,
+    lantern_r=40,
     v_empty=230.0,
     v_carry=90.0,
     v_carry_exh=0.55,
@@ -236,6 +244,22 @@ CFG = dict(
     dash_cd=1.10,
     dash_cost=22.0,
     dash_min_sta=12.0,
+
+    # 顶灯：转向有惯性，头顶重物拐不了急弯
+    head_h=134.0,
+    turn_empty=16.0,
+    turn_carry=7.5,
+
+    # 抛灯：持灯按冲刺 = 把灯抡出去（不是冲刺）
+    throw_mul=1.55,
+    throw_min=430.0,      # 顶灯抛出去大约 260px：三步远，能直接扔进自家灯座
+    flight_t=0.60,
+    flight_h=64.0,
+    safe_t=0.40,          # 落地后这么久之内不能被人捡走（躲开自己的灯）
+    smash_r=44.0,
+    smash_sta=12.0,
+    smash_stun=0.34,
+    smash_fire=8.0,
 
     sta_max=100.0,
     sta_idle=26.0,
@@ -250,28 +274,42 @@ CFG = dict(
 
     fire_max=100.0,
     fire_start=100.0,
-    fire_carry=4.0,
-    fire_dash=14.0,
-    fire_still=5.0,
-    fire_hit=22.0,
+    fire_carry=0.0,        # 火不因跑动而灭
+    fire_dash=0.0,
+    fire_still=0.0,
+    fire_hit=18.0,
     fire_rear=16.0,
     fire_drop=18.0,
-    fire_roll=5.0,
+    fire_roll=0.0,         # 火不因滚动而灭
     fire_dim=25.0,
     rear_push=130.0,
 
-    relight_time=1.5,
+    # 火的语义：只有摔、砸才掉；灯落地静止会自己回火到 80
+    ground_regen=8.0,
+    ground_cap=80.0,
+    # 死灯：抱起来跑两步就复燃，不再罚站
+    relight_run=2.0,
+    relight_speed=70.0,
+    relight_time=1.5,      # 保留键位兼容，实际不再使用
     relight_to=60.0,
     relight_range=55.0,
     adopt_time=3.0,
     adopt_fire_min=40.0,
-    round_time=90.0,
+    round_time=60.0,       # 一局压到 60 秒：对抗次数密度提上来
+    # 抛出去的灯，落地前最后 0.38 秒能被别人接走（抛的人自己接不到）
+    catch_t=0.38,
+    catch_r=58.0,
+    # 火弱就抛不远：火烧得旺才抡得动，火就不再是纯装饰
+    throw_fire_min=0.55,
+    throw_fire_ref=70.0,
     knock=260.0,
     stun=0.5,
     hit_cd=0.4,
     grab_range=54.0,
 
     pillars=[(660, 300, 46), (940, 300, 36), (660, 600, 36), (940, 600, 46)],
+    # 场上的火盆：只烧不动地方，管气氛
+    braziers=[(430, 176), (1170, 176), (430, 724), (1170, 724)],
 )
 
 W, H = 1600, 900
@@ -286,6 +324,9 @@ COL_FIRE = (255, 207, 138)
 
 FONT_SERIF_CANDIDATES = ["C:/Windows/Fonts/simsun.ttc", "C:/Windows/Fonts/msyhbd.ttc"]
 FONT_SANS_CANDIDATES = ["C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf"]
+FONT_BRUSH_CANDIDATES = ["C:/Windows/Fonts/STXINGKA.TTF", "C:/Windows/Fonts/STKAITI.TTF",
+                         "C:/Windows/Fonts/SIMLI.TTF"]
+FONT_OSD_CANDIDATES = ["C:/Windows/Fonts/STZHONGS.TTF", "C:/Windows/Fonts/simsun.ttc"]
 
 
 def pick_font(cands):
@@ -300,12 +341,17 @@ class Fonts:
     def __init__(self):
         self.serif_path = pick_font(FONT_SERIF_CANDIDATES)
         self.sans_path = pick_font(FONT_SANS_CANDIDATES)
+        self.brush_path = pick_font(FONT_BRUSH_CANDIDATES)
+        self.osd_path = pick_font(FONT_OSD_CANDIDATES)
         self.cache = {}
 
-    def get(self, size, serif=False):
-        key = (size, serif)
+    def get(self, size, serif=False, brush=False):
+        key = (size, serif, brush)
         if key not in self.cache:
-            path = self.serif_path if serif else self.sans_path
+            if brush:
+                path = self.brush_path or self.serif_path
+            else:
+                path = self.serif_path if serif else self.sans_path
             if path:
                 f = pygame.font.Font(path, size)
             else:
@@ -313,8 +359,8 @@ class Fonts:
             self.cache[key] = f
         return self.cache[key]
 
-    def render(self, text, size, color, serif=False):
-        return self.get(size, serif).render(text, True, color)
+    def render(self, text, size, color, serif=False, brush=False):
+        return self.get(size, serif, brush).render(text, True, color)
 
 
 def clamp(v, a, b):
@@ -353,7 +399,8 @@ class Player:
 
 
 class Lantern:
-    __slots__ = ("x", "y", "vx", "vy", "r", "fire", "held", "spin", "relight_t", "adopt", "adopt_side")
+    __slots__ = ("x", "y", "vx", "vy", "r", "fire", "held", "spin", "relight_t",
+                 "adopt", "adopt_side", "air_t", "air_h", "no_grab_t", "run_t", "by")
 
     def __init__(self):
         self.x, self.y = float(CFG["lantern_spawn"][0]), float(CFG["lantern_spawn"][1])
@@ -365,6 +412,11 @@ class Lantern:
         self.relight_t = 0.0
         self.adopt = 0.0
         self.adopt_side = 0
+        self.air_t = 0.0        # >0 表示还在空中飞
+        self.air_h = 0.0        # 视觉抬升高度
+        self.no_grab_t = 0.0    # 落地后短暂谁也捡不走
+        self.run_t = 0.0        # 死灯被抱着跑的复燃进度
+        self.by = 0             # 最后是谁抛的
 
 
 class Game:
@@ -387,10 +439,13 @@ class Game:
         self.stats = self.blank_stats()
         self.sfx_queue = []
         self.embers = []
+        self.trial_step = 0        # 起灯模式的教学进度：0 顶灯 / 1 抛灯 / 2 接灯 / 3 进座
+        self.trial_thrown = False
+        self.trial_done = False
 
     @staticmethod
     def blank_stats():
-        return {"contests": 0, "hits": 0, "rear": 0, "drops": 0,
+        return {"contests": 0, "hits": 0, "rear": 0, "drops": 0, "catches": 0,
                 "extinguishes": 0, "relights": 0, "carryTime": 0.0}
 
     # ---------- 局生命周期 ----------
@@ -411,6 +466,17 @@ class Game:
         self.winner = 0
         self.reason = ""
         self.stats = self.blank_stats()
+        self.trial_step = 0        # 起灯模式的教学进度：0 顶灯 / 1 抛灯 / 2 接灯 / 3 进座
+        self.trial_thrown = False
+        self.trial_done = False
+        if self.mode == "trial":
+            # 起灯：没有对手，灯摆在场地中间，人就站在灯的右手边
+            self.lantern.x, self.lantern.y = float(W) / 2, float(H) / 2
+            self.p1.x, self.p1.y = float(W) / 2 + 210, float(H) / 2
+            self.p1.dirx, self.p1.diry = 1.0, 0.0
+            self.p2.x, self.p2.y = -600.0, -600.0
+            self.countdown = 1.2
+            self.time = 999.0
 
     def log(self, txt):
         self.events.append((round(CFG["round_time"] - self.time, 1), txt))
@@ -434,6 +500,21 @@ class Game:
             if self.countdown <= 0:
                 self.phase = "play"
                 self.log("开局")
+            return
+
+        if self.mode == "trial":
+            # 起灯：只有一个人、一颗灯，不计时也不分胜负
+            p = self.p1
+            p.ix, p.iy, p.dash_in = self.input_of(p)
+            self.apply_move(p, dt)
+            self.collide_static(p)
+            self.update_lantern(dt)
+            self.spawn_embers()
+            self.try_grab()
+            self.update_adopt(dt)
+            self.update_trial(dt)
+            if self.lantern.held is not None:
+                self.stats["carryTime"] += dt
             return
 
         self.time -= dt
@@ -474,7 +555,7 @@ class Game:
             if p.team == 1:
                 x = (1 if key_down("d") else 0) - (1 if key_down("a") else 0)
                 y = (1 if key_down("s") else 0) - (1 if key_down("w") else 0)
-                dash = key_down("shift")
+                dash = key_down("shift") or key_down("j")
             else:
                 x = (1 if key_down("right") else 0) - (1 if key_down("left") else 0)
                 y = (1 if key_down("down") else 0) - (1 if key_down("up") else 0)
@@ -484,7 +565,7 @@ class Game:
             if p.team == 1:
                 x = (1 if keys[pygame.K_d] else 0) - (1 if keys[pygame.K_a] else 0)
                 y = (1 if keys[pygame.K_s] else 0) - (1 if keys[pygame.K_w] else 0)
-                dash = keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]
+                dash = keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT] or keys[pygame.K_j]
             else:
                 x = (1 if keys[pygame.K_RIGHT] else 0) - (1 if keys[pygame.K_LEFT] else 0)
                 y = (1 if keys[pygame.K_DOWN] else 0) - (1 if keys[pygame.K_UP] else 0)
@@ -513,9 +594,14 @@ class Game:
         can_dash = (p.dash_cd <= 0 and p.exhausted <= 0 and p.stun <= 0
                     and p.stamina >= CFG["dash_min_sta"])
         if p.dash_in and can_dash:
-            p.dash_t = CFG["dash_dur"]
-            p.dash_cd = CFG["dash_cd"]
-            p.stamina -= CFG["dash_cost"]
+            if p.holding:
+                # 头顶着百斤灯，冲不起来。这一下按下去是"抛灯"。
+                if self.throw_lantern(p):
+                    p.dash_cd = 0.55
+            else:
+                p.dash_t = CFG["dash_dur"]
+                p.dash_cd = CFG["dash_cd"]
+                p.stamina -= CFG["dash_cost"]
         if p.dash_t > 0:
             p.dash_t = max(0.0, p.dash_t - dt)
         if p.dash_t > 0:
@@ -525,7 +611,7 @@ class Game:
         if p.stun <= 0:
             dvx = p.ix * speed
             dvy = p.iy * speed
-        k = min(1.0, 16.0 * dt)
+        k = min(1.0, (CFG["turn_carry"] if p.holding else CFG["turn_empty"]) * dt)
         p.vx += (dvx - p.vx) * k
         p.vy += (dvy - p.vy) * k
 
@@ -620,8 +706,12 @@ class Game:
         if L.held != p.team:
             return
         L.held = None
-        L.x = p.x + p.dirx * (p.r + L.r - 8)
-        L.y = p.y + p.diry * (p.r + L.r - 8)
+        L.by = 0
+        L.air_t = 0.0
+        L.air_h = 0.0
+        L.no_grab_t = 0.0
+        L.x = p.x + p.dirx * (p.r + 8)
+        L.y = p.y - CFG["head_h"] * 0.62 + p.diry * (p.r + 8)
         L.vx = (p.vx + p.kx) * 0.55
         L.vy = (p.vy + p.ky) * 0.55
         p.holding = False
@@ -639,26 +729,50 @@ class Game:
 
     def update_lantern(self, dt):
         L = self.lantern
+        if L.no_grab_t > 0:
+            L.no_grab_t = max(0.0, L.no_grab_t - dt)
+
         if L.held is not None:
             p = self.p1 if L.held == 1 else self.p2
-            L.x = clamp(p.x + p.dirx * (p.r + L.r - 10), L.r + 26, W - L.r - 26)
-            L.y = clamp(p.y + p.diry * (p.r + L.r - 10), L.r + 26, H - L.r - 26)
+            # 顶在头上
+            L.x = clamp(p.x, L.r + 26, W - L.r - 26)
+            L.y = clamp(p.y - CFG["head_h"], L.r + 26, H - L.r - 26)
             L.vx, L.vy = p.vx, p.vy
+            L.air_t = 0.0
+            L.air_h = 0.0
             sp = math.hypot(p.vx, p.vy)
             L.spin += sp * dt / L.r
-            if sp > 12:
-                L.fire -= (CFG["fire_dash"] if p.dash_t > 0 else CFG["fire_carry"]) * dt
-            else:
-                L.fire += CFG["fire_still"] * dt
-            L.fire = clamp(L.fire, 0.0, CFG["fire_max"])
+            # 火不因跑动、滚动而灭 —— 只有摔了、被撞了才灭
             if L.fire <= 0:
-                L.held = None
-                p.holding = False
-                p.grab_cd = 0.5
-                L.vx = L.vy = 0.0
-                self.stats["extinguishes"] += 1
-                self.log("灯熄灭")
-                self.spark(L.x, L.y, 12, (139, 122, 82), 120)
+                if sp > CFG["relight_speed"]:
+                    L.run_t += dt
+                    if L.run_t >= CFG["relight_run"]:
+                        L.run_t = 0.0
+                        L.fire = CFG["relight_to"]
+                        self.stats["relights"] += 1
+                        self.sfx("relight")
+                        self.spark(L.x, L.y, 14, (255, 207, 138), 130)
+                        self.log("死灯复燃")
+                else:
+                    L.run_t = max(0.0, L.run_t - dt * 0.6)
+            return
+
+        if L.air_t > 0:
+            # 在空中：越过柱子，不减速，落地才算数
+            L.air_t = max(0.0, L.air_t - dt)
+            L.x += L.vx * dt
+            L.y += L.vy * dt
+            L.spin += math.hypot(L.vx, L.vy) * dt / L.r
+            q = min(1.0, 1.0 - L.air_t / CFG["flight_t"])
+            L.air_h = math.sin(math.pi * q) * CFG["flight_h"]
+            # 落地前的最后一小段是"可接窗口"：站到落点上就能把灯接走
+            if L.air_t <= CFG["catch_t"] and L.air_t > 0 and self.catch_check(L):
+                return
+            if L.air_t <= 0:
+                L.air_h = 0.0
+                L.x = clamp(L.x, L.r + 26, W - L.r - 26)
+                L.y = clamp(L.y, L.r + 26, H - L.r - 26)
+                self.on_lantern_land(L)
             return
 
         sp = math.hypot(L.vx, L.vy)
@@ -669,8 +783,6 @@ class Game:
             L.x += L.vx * dt
             L.y += L.vy * dt
             L.spin += sp * dt / L.r
-            if sp > 40:
-                L.fire -= CFG["fire_roll"] * dt
             if L.x < L.r + 26 or L.x > W - L.r - 26:
                 L.x = clamp(L.x, L.r + 26, W - L.r - 26)
                 L.vx *= -0.55
@@ -688,7 +800,99 @@ class Game:
                     L.vx -= 2 * vn * dx / d * 0.6
                     L.vy -= 2 * vn * dy / d * 0.6
                     self.spark(L.x, L.y, 4, (185, 161, 111), 90)
+        # 灯躺在地上会自己缓过来一点
+        if sp < 30 and L.fire > 0 and L.fire < CFG["ground_cap"]:
+            L.fire = min(CFG["ground_cap"], L.fire + CFG["ground_regen"] * dt)
         L.fire = clamp(L.fire, 0.0, CFG["fire_max"])
+
+    def catch_check(self, L):
+        """飞行末段：站在落点圈里的人可以把灯接走。抛的人自己接不到。
+        接灯是滚灯的看家本事，所以给它一个好用的判定圈。"""
+        gx = clamp(L.x + L.vx * L.air_t, L.r + 26, W - L.r - 26)
+        gy = clamp(L.y + L.vy * L.air_t, L.r + 26, H - L.r - 26)
+        for p in (self.p1, self.p2):
+            if p.team == L.by or p.holding or p.stun > 0 or p.grab_cd > 0:
+                continue
+            # 接灯是主动动作：得在可接窗口里按冲刺迎上去。
+            # 站在圈里干等不算接，那一下会挨砸 —— 于是"接还是躲"成了真选择。
+            if not (p.dash_in or p.dash_t > 0.0):
+                continue
+            if math.hypot(p.x - gx, p.y - gy) > CFG["catch_r"]:
+                continue
+            L.x, L.y = clamp(p.x, L.r + 26, W - L.r - 26), clamp(p.y - 40, L.r + 26, H - L.r - 26)
+            L.vx = L.vy = 0.0
+            L.air_t = 0.0
+            L.air_h = 0.0
+            self.give_lantern(p)
+            self.stats["catches"] += 1
+            self.spark(p.x, p.y - 40, 12, (255, 226, 170), 170)
+            self.sfx("relight")
+            self.log(("赤方" if p.team == 1 else "白方") + " 接住飞灯")
+            return True
+        return False
+
+    def throw_lantern(self, p, dx=None, dy=None, power=None):
+        """把头顶的灯抡出去。方向优先用输入方向，速度吃当前跑速。"""
+        L = self.lantern
+        if L.held != p.team:
+            return False
+        if dx is None or dy is None:
+            if math.hypot(p.ix, p.iy) > 0.01:
+                dx, dy = p.ix, p.iy
+            else:
+                dx, dy = p.dirx, p.diry
+        dx, dy = norm_len(dx, dy)
+        sp = math.hypot(p.vx, p.vy)
+        speed = power if power else max(CFG["throw_min"], sp * CFG["throw_mul"])
+        if not power:
+            # 火越弱抛得越近：想远射进门，得先把火养起来
+            fk = min(1.0, max(0.0, self.lantern.fire) / CFG["throw_fire_ref"])
+            speed *= CFG["throw_fire_min"] + (1.0 - CFG["throw_fire_min"]) * fk
+        L.held = None
+        p.holding = False
+        p.grab_cd = 0.0 if self.mode == "trial" else 0.55
+        L.by = p.team
+        if self.mode == "trial":
+            L.by = 0           # 起灯时没有对手，抛出去的灯自己能接回来
+            self.trial_thrown = True
+        L.x = clamp(p.x + dx * (p.r + 16), L.r, W - L.r)
+        L.y = clamp(p.y + dy * (p.r + 16) - 6, L.r, H - L.r)
+        L.vx, L.vy = dx * speed, dy * speed
+        L.air_t = CFG["flight_t"]
+        L.air_h = CFG["flight_h"] * 0.45
+        L.no_grab_t = CFG["flight_t"] + CFG["safe_t"]
+        L.run_t = 0.0
+        L.spin += 0.5
+        self.spark(L.x, L.y, 8, (230, 201, 138), 170)
+        self.sfx("grab")
+        self.log(("赤方" if p.team == 1 else "白方") + " 抛灯")
+        return True
+
+    def on_lantern_land(self, L):
+        """灯砸在地上：掉火、砸到附近的人、短暂谁也捡不走。"""
+        L.no_grab_t = CFG["safe_t"]
+        L.fire = max(0.0, L.fire - CFG["smash_fire"])
+        # 砸下来就基本停住，别一路滑走 —— 抛出去的落点要可信
+        L.vx *= 0.18
+        L.vy *= 0.18
+        self.shake = 4.0
+        self.spark(L.x, L.y, 10, (201, 162, 92), 150)
+        self.sfx("drop")
+        for p in (self.p1, self.p2):
+            if p.team == L.by:
+                continue
+            if dist(p.x, p.y, L.x, L.y) <= CFG["smash_r"] + p.r:
+                p.stun = max(p.stun, CFG["smash_stun"])
+                p.stamina = max(0.0, p.stamina - CFG["smash_sta"])
+                nx, ny = norm_len(p.x - L.x, p.y - L.y)
+                p.kx += nx * 90.0
+                p.ky += ny * 90.0
+                self.spark(p.x, p.y, 8, (224, 176, 112), 180)
+                self.log(("赤方" if p.team == 1 else "白方") + " 被灯砸中")
+        if L.fire <= 0:
+            self.stats["extinguishes"] += 1
+            self.log("灯砸地熄灭")
+
 
     def give_lantern(self, p):
         L = self.lantern
@@ -696,6 +900,10 @@ class Game:
         p.holding = True
         L.vx = L.vy = 0.0
         L.relight_t = 0.0
+        L.run_t = 0.0
+        L.no_grab_t = 0.0
+        L.air_t = 0.0
+        L.air_h = 0.0
         p.grab_cd = 0.35
         self.spark(L.x, L.y, 7, (230, 201, 138), 130)
         self.sfx("grab")
@@ -703,7 +911,7 @@ class Game:
 
     def try_grab(self):
         L = self.lantern
-        if L.held is not None or L.fire <= 0:
+        if L.held is not None or L.no_grab_t > 0 or L.air_t > 0:
             return
         cands = [p for p in (self.p1, self.p2)
                  if p.grab_cd <= 0 and p.stun <= 0
@@ -729,25 +937,8 @@ class Game:
             self.log("争抢 · " + ("赤方" if win.team == 1 else "白方") + "得手")
 
     def update_relight(self, dt):
-        L = self.lantern
-        if L.fire > 0 or L.held is not None:
-            L.relight_t = 0.0
-            return
-        qualified = any(
-            dist(p.x, p.y, L.x, L.y) < CFG["relight_range"]
-            and math.hypot(p.vx, p.vy) < 34 and p.stun <= 0
-            for p in (self.p1, self.p2))
-        if not qualified:
-            L.relight_t = 0.0
-            return
-        L.relight_t += dt
-        if L.relight_t >= CFG["relight_time"]:
-            L.fire = CFG["relight_to"]
-            L.relight_t = 0.0
-            self.stats["relights"] += 1
-            self.spark(L.x, L.y, 16, (255, 207, 138), 120)
-            self.sfx("relight")
-            self.log("续火")
+        """v0.2 起取消"站定罚站续火"：命灯抱起来跑两步就自己复燃（见 update_lantern）"""
+        return
 
     def update_adopt(self, dt):
         L = self.lantern
@@ -756,6 +947,13 @@ class Game:
             side = 1
         elif dist(L.x, L.y, *CFG["ped_r"]) < CFG["ped_radius"]:
             side = 2
+        # 灯顶在头上的时候比地面高 74px，站在自家灯座上也算落座；
+        # 但站进对方灯座里不算（否则等于把分送人）
+        if not side and L.held is not None:
+            p = self.p1 if L.held == 1 else self.p2
+            own = CFG["ped_l"] if p.team == 1 else CFG["ped_r"]
+            if dist(p.x, p.y, *own) < CFG["ped_radius"]:
+                side = p.team
         opp_holds = side and L.held == (3 - side)
         if side and L.fire > CFG["adopt_fire_min"] and not opp_holds:
             if L.adopt_side != side:
@@ -763,10 +961,35 @@ class Game:
                 L.adopt = 0.0
             L.adopt += dt
             if L.adopt >= CFG["adopt_time"]:
-                self.end_round(side, "黑心灯落座 · 火未灭")
+                if self.mode == "trial":
+                    if not self.trial_done:
+                        self.trial_done = True
+                        self.sfx("win")
+                        self.spark(L.x, L.y, 22, (255, 226, 170), 260)
+                        self.log("起灯礼成")
+                else:
+                    self.end_round(side, "太平灯落座 · 火未灭")
         else:
             L.adopt = 0.0
             L.adopt_side = 0
+
+    def update_trial(self, dt):
+        """起灯：四步，一步一步来。学会了才放你走下一步。
+        顶灯 → 抛灯 → 接灯（自己的灯也能接，因为场里没有对手）→ 顶进灯座。"""
+        L = self.lantern
+        if self.trial_done:
+            return
+        if self.trial_step == 0 and L.held == 1:
+            self.trial_step = 1
+            self.sfx("relight")
+            self.log("起灯 · 灯上头")
+        elif self.trial_step == 1 and self.trial_thrown:
+            self.trial_step = 2
+            self.log("起灯 · 出手了")
+        elif self.trial_step == 2 and L.held == 1:
+            self.trial_step = 3
+            self.sfx("grab")
+            self.log("起灯 · 接回来")
 
     def finish_by_distance(self):
         L = self.lantern
@@ -844,6 +1067,16 @@ class Game:
         if ai["mode"] == "rest" and not p.holding and p.stamina < 62:
             return
 
+        if L.air_t > 0 and L.by != p.team:
+            # 有人把灯抛出来了：先去落点抢接，接住等于白得一颗灯
+            gx = clamp(L.x + L.vx * L.air_t, L.r + 26, W - L.r - 26)
+            gy = clamp(L.y + L.vy * L.air_t, L.r + 26, H - L.r - 26)
+            if dist(p.x, p.y, gx, gy) < 340:
+                ai["mode"] = "catch"
+                ai["tx"], ai["ty"] = gx, gy
+                ai["want"] = dist(p.x, p.y, gx, gy) < 260 and p.stamina > 26
+                return
+
         if L.held == p.team:
             ai["mode"] = "carry"
             ai["tx"], ai["ty"] = float(my[0]), float(my[1])
@@ -851,6 +1084,13 @@ class Game:
             if p.stamina < 24 and dp > 290 and dist(p.x, p.y, my[0], my[1]) > 220:
                 ai["mode"] = "rest"
                 ai["tx"], ai["ty"] = p.x, p.y
+            # 离自家灯座还剩一两步时，直接把灯扔进去（AI 也会用抛灯）
+            dped = dist(p.x, p.y, my[0], my[1])
+            ai["throw_t"] = max(0.0, ai.get("throw_t", 0.0) - 0.22)
+            if (ai.get("throw_t", 0.0) <= 0 and 150 < dped < 300
+                    and p.stamina > 40 and L.fire > 50 and random.random() < 0.5):
+                if self.throw_lantern(p, my[0] - p.x, my[1] - p.y):
+                    ai["throw_t"] = 3.5
         elif L.held == opp.team:
             vx, vy = opp.dirx, opp.diry
             ahead = (p.x - opp.x) * vx + (p.y - opp.y) * vy
@@ -891,6 +1131,10 @@ class Game:
         dx, dy = ai["tx"] - p.x, ai["ty"] - p.y
         d = math.hypot(dx, dy) or 1.0
         if ai["mode"] == "relight" and d < 46:
+            p.ix = p.iy = 0.0
+            p.dash_in = False
+            return
+        if ai["mode"] == "catch" and d < 26:
             p.ix = p.iy = 0.0
             p.dash_in = False
             return
@@ -1064,25 +1308,86 @@ class Renderer:
         return s
 
     def make_sphere(self):
+        """滚灯的球：外糊红纸、竹篾扎骨、球场中腰缠一道红绸，芯里一盏烛。
+        外球 12 经 4 纬，内球挂在同一根轴上 —— 这就是"外滚内立"的结构。"""
         r = 90  # 3 倍，缩放后抗锯齿
         size = r * 2 + 6
         s = pygame.Surface((size, size), pygame.SRCALPHA)
         c = size // 2
-        col = (223, 207, 166, 245)
-        pygame.draw.circle(s, col, (c, c), r, 3)
-        for k in (0.95, 0.78, 0.55, 0.28):
+        col = (226, 203, 158, 250)
+        dim = (176, 152, 112, 210)
+        ink = (92, 58, 34, 190)
+
+        # 红纸：球里透出来的一层橘红，越靠中心越亮
+        body = pygame.Surface((size, size), pygame.SRCALPHA)
+        for rr, cc in ((r - 2, (128, 34, 16, 158)), (int(r * 0.72), (176, 56, 26, 132)),
+                       (int(r * 0.42), (232, 128, 56, 138))):
+            pygame.draw.circle(body, cc, (c, c), rr)
+        pygame.draw.circle(body, (250, 206, 140, 120), (c, c), int(r * 0.20))
+        pygame.draw.circle(s, (0, 0, 0, 0), (c, c), r)
+        s.blit(pygame.transform.smoothscale(body, (r * 2, r * 2)), (c - r, c - r))
+        # 球面裁圆，红纸只留在球里
+        mask = pygame.Surface((size, size), pygame.SRCALPHA)
+        pygame.draw.circle(mask, (255, 255, 255, 255), (c, c), r)
+        s.blit(pygame.transform.smoothscale(mask, (r * 2, r * 2)),
+               (c - r, c - r), special_flags=pygame.BLEND_RGBA_MIN)
+
+        # 外球：12 根经线，暗线打底、亮线压上一层，篾条才有粗细
+        for i in range(6):
+            k = abs(math.cos(math.pi * i / 6))
+            if k < 0.04:
+                continue
+            w = int(r * 2 * k)
+            box = pygame.Rect(int(c - r * k), c - r, w, r * 2)
+            pygame.draw.ellipse(s, ink, box.inflate(2, 2), 3)
+            pygame.draw.ellipse(s, col, box, 2)
+        # 外球：4 道纬线
+        for k in (0.86, 0.60, 0.32):
             w = int(r * k)
-            rect_h = pygame.Rect(c - r, c - w, r * 2, w * 2)
-            pygame.draw.ellipse(s, col, rect_h, 3)
-            rect_v = pygame.Rect(c - w, c - r, w * 2, r * 2)
-            pygame.draw.ellipse(s, col, rect_v, 3)
+            box = pygame.Rect(c - r, c - w, r * 2, w * 2)
+            pygame.draw.ellipse(s, ink, box.inflate(2, 2), 3)
+            pygame.draw.ellipse(s, col, box, 2)
+        pygame.draw.circle(s, ink, (c, c), r + 1, 4)
+        pygame.draw.circle(s, col, (c, c), r, 3)
+
+        # 篾结：纬线与外圈的交接处打几个小扣
+        for ang in (0.26, 0.92, 1.72, 2.34, 3.28, 4.02, 4.74, 5.42):
+            nx, ny = c + math.cos(ang) * r, c + math.sin(ang) * r
+            pygame.draw.circle(s, (146, 110, 66, 220), (int(nx), int(ny)), 4)
+            pygame.draw.circle(s, (232, 208, 160, 210), (int(nx), int(ny)), 2)
+
+        # 中腰一道红绸（外球转，绸带跟着转，绸上的褶用两道暗线表示）
+        pygame.draw.rect(s, (168, 46, 26, 235), pygame.Rect(c - r, c - 5, r * 2, 10))
+        pygame.draw.line(s, (112, 28, 16, 220), (c - r, c - 1), (c + r, c - 1), 2)
+        pygame.draw.line(s, (214, 96, 60, 200), (c - r, c + 4), (c + r, c + 4), 1)
+
+        # 顶部篾口：顶灯要顶的地方
+        pygame.draw.ellipse(s, (150, 116, 70, 230), pygame.Rect(c - 12, c - r - 5, 24, 12), 2)
+
+        # 内球：挂在轴上，亮一点，看得见里面还有一盏灯
+        ir = int(r * 0.44)
+        pygame.draw.circle(s, (252, 206, 120, 235), (c, c), ir, 2)
+        for i in range(4):
+            k = abs(math.cos(math.pi * i / 4))
+            if k < 0.04:
+                continue
+            pygame.draw.ellipse(s, (236, 176, 96, 210),
+                                pygame.Rect(int(c - ir * k), c - ir, int(ir * 2 * k), ir * 2), 2)
+        w = int(ir * 0.62)
+        pygame.draw.ellipse(s, (236, 176, 96, 210), pygame.Rect(c - ir, c - w, ir * 2, w * 2), 2)
+
+        # 最后压一层暖光：夜里灯笼是"透"的，篾条之间的红纸要发亮
+        warm = pygame.Surface((size, size), pygame.SRCALPHA)
+        pygame.draw.circle(warm, (255, 140, 70, 54), (c, c), r - 4)
+        pygame.draw.circle(warm, (255, 206, 148, 38), (c, c), int(r * 0.46))
+        s.blit(warm, (0, 0), special_flags=pygame.BLEND_ADD)
         return s
 
     # ---------- 文本 ----------
-    def text(self, surf, s, size, color, pos, serif=False, align="left", alpha=255):
-        key = (s, size, color, serif)
+    def text(self, surf, s, size, color, pos, serif=False, align="left", alpha=255, brush=False):
+        key = (s, size, color, serif, brush)
         if key not in self.text_cache:
-            self.text_cache[key] = self.fonts.render(s, size, color, serif)
+            self.text_cache[key] = self.fonts.render(s, size, color, serif, brush)
         img = self.text_cache[key]
         if alpha < 255:
             img = img.copy()
@@ -1098,9 +1403,76 @@ class Renderer:
         return rect
 
     # ---------- 场景 ----------
+    def draw_braziers(self, surf, g):
+        """场边的火盆：盆不动，火自己跳。纯气氛，不参与碰撞和玩法。"""
+        t = g.tick
+        for bi, (bx, by) in enumerate(CFG["braziers"]):
+            # 一摊地上的暖光
+            pw = 250
+            pool = pygame.transform.smoothscale(self.lpool, (pw, int(pw * 0.44)))
+            surf.blit(pool, (bx - pw // 2, by - pw // 8), special_flags=pygame.BLEND_ADD)
+
+            # 石座 + 盆
+            pygame.draw.ellipse(surf, (8, 6, 5), pygame.Rect(int(bx) - 42, int(by) + 6, 84, 20))
+            pygame.draw.ellipse(surf, (52, 43, 33), pygame.Rect(int(bx) - 34, int(by) - 6, 68, 30))
+            pygame.draw.ellipse(surf, (104, 86, 62), pygame.Rect(int(bx) - 34, int(by) - 6, 68, 30), 2)
+            pygame.draw.ellipse(surf, (78, 28, 14), pygame.Rect(int(bx) - 27, int(by) - 2, 54, 20))
+            # 盆底的炭火
+            pygame.draw.ellipse(surf, (226, 116, 52), pygame.Rect(int(bx) - 20, int(by) - 4, 40, 10))
+            pygame.draw.ellipse(surf, (255, 206, 140), pygame.Rect(int(bx) - 11, int(by) - 3, 22, 6))
+
+            # 火苗：几条各自摆动的火舌，比一根三角更像真火
+            fh = 150
+            fl = pygame.Surface((120, fh), pygame.SRCALPHA)
+            fx, fy = 60, fh - 8
+            tongues = (((198, 62, 32, 200), 84, 20, -12, 1.00),
+                       ((226, 88, 44, 210), 96, 17, 10, 0.86),
+                       ((252, 146, 62, 215), 74, 13, -3, 1.14),
+                       ((255, 206, 128, 220), 54, 9, 6, 0.78),
+                       ((255, 244, 214, 230), 32, 6, 1, 1.30))
+            for j, (colr, hgt, half, dx, spd) in enumerate(tongues):
+                ph = t * 5.4 * spd + bi * 1.9 + j * 0.85
+                tip = hgt * (0.76 + 0.24 * math.sin(ph * 1.5))
+                sway = half * 0.9 * math.sin(ph * 0.9 + j)
+                cx0 = fx + dx
+                pts = [(cx0 - half, fy), (cx0 + half, fy),
+                       (cx0 + half * 0.72 + sway * 0.5, fy - tip * 0.34),
+                       (cx0 + sway, fy - tip),
+                       (cx0 - half * 0.72 + sway * 0.5, fy - tip * 0.34)]
+                pygame.draw.polygon(fl, colr, pts)
+            surf.blit(fl, (int(bx) - fx, int(by) - fy))
+            # 火心的一点亮
+            gs = 86
+            gimg = pygame.transform.smoothscale(self.glow, (gs, gs))
+            gimg.set_alpha(int(96 + 24 * math.sin(t * 7.4 + bi)))
+            surf.blit(gimg, (int(bx - gs / 2), int(by - 10 - gs / 2)), special_flags=pygame.BLEND_ADD)
+            # 往上飘的火星
+            for k in range(3):
+                ph = t * 0.9 + k * 1.6 + bi
+                up = (ph % 1.0)
+                exx = bx + math.sin(ph * 3.1) * 12
+                eyy = by - 12 - up * 46
+                pygame.draw.circle(surf, (255, 176, 96), (int(exx), int(eyy)), 2 if up < 0.6 else 1)
+
     def draw_arena(self, surf, g):
         surf.blit(self.bg, (0, 0))
         L = g.lantern
+
+        # 场边的灯串：灯会的底子，只是背景，不参与玩法
+        for i in range(11):
+            a = math.tau * i / 11 + 0.2
+            lx = W / 2 + math.cos(a) * 706
+            ly = H / 2 + math.sin(a) * 430
+            fl = 0.5 + 0.5 * abs(math.sin(g.tick / 13.0 + i * 1.7))
+            pygame.draw.line(surf, (48, 40, 30), (lx, ly - 20), (lx, ly - 7), 1)
+            pygame.draw.circle(surf, (92, 62, 40), (int(lx), int(ly)), 7)
+            pygame.draw.circle(surf, (226, 168, 96), (int(lx), int(ly)), 5)
+            gs = int(22 + 10 * fl)
+            gimg = pygame.transform.smoothscale(self.glow, (gs, gs))
+            gimg.set_alpha(int(64 * fl))
+            surf.blit(gimg, (int(lx - gs / 2), int(ly - gs / 2)), special_flags=pygame.BLEND_ADD)
+
+        self.draw_braziers(surf, g)
 
         # 灯光在地面上的投影
         if L.fire > 0:
@@ -1108,28 +1480,34 @@ class Renderer:
             pw = int(640 * (0.40 + frac * 0.60))
             ph = int(pw * 0.50)
             pool = pygame.transform.smoothscale(self.lpool, (pw, ph))
-            surf.blit(pool, (L.x - pw // 2, L.y - ph // 2 + 26), special_flags=pygame.BLEND_ADD)
+            gy = L.y + L.air_h + (CFG["head_h"] if L.held is not None else 0.0)
+            surf.blit(pool, (L.x - pw // 2, gy - ph // 2 + 26), special_flags=pygame.BLEND_ADD)
 
-        # 木桩
+        # 场中摆的空灯架：石墩上架一副竹篾骨，借滚灯的架子做场地布置
         for ox, oy, orr in CFG["pillars"]:
             pygame.draw.ellipse(surf, (10, 8, 6),
-                                pygame.Rect(int(ox - orr - 5), int(oy + orr - 10), orr * 2 + 10, 24))
-            pygame.draw.circle(surf, (37, 31, 24), (ox, oy), orr)
-            pygame.draw.circle(surf, (88, 79, 63), (ox, oy), orr, 1)
-            pygame.draw.circle(surf, (57, 50, 39), (ox, oy), int(orr * 0.74), 1)
-            for k in (-0.34, 0.0, 0.34):
-                pygame.draw.line(surf, (30, 25, 19),
-                                 (ox - orr * 0.46, oy + k * orr),
-                                 (ox + orr * 0.46, oy + k * orr), 1)
+                                pygame.Rect(int(ox - orr - 6), int(oy + orr - 12), orr * 2 + 12, 26))
+            pygame.draw.circle(surf, (36, 31, 24), (ox, oy), orr)
+            pygame.draw.circle(surf, (72, 64, 50), (ox, oy), orr, 2)
+            for k in (0.44, 0.76):
+                w = int(orr * k)
+                pygame.draw.ellipse(surf, (55, 49, 38),
+                                    pygame.Rect(int(ox - w), int(oy - orr + 2), w * 2, (orr - 2) * 2), 2)
+                pygame.draw.ellipse(surf, (55, 49, 38),
+                                    pygame.Rect(int(ox - orr + 2), int(oy - w), (orr - 2) * 2, w * 2), 2)
+            pygame.draw.circle(surf, (104, 92, 70), (ox - int(orr * 0.52), oy - int(orr * 0.52)), 2)
 
         self.draw_pedestal(surf, CFG["ped_l"], 1, "赤·灯座")
-        self.draw_pedestal(surf, CFG["ped_r"], 2, "白·灯座")
+        if g.mode != "trial":
+            self.draw_pedestal(surf, CFG["ped_r"], 2, "白·灯座")
         self.draw_adopt(surf, g)
 
         if g.lantern.held is None:
             self.draw_lantern(surf, g)
         self.draw_embers(surf, g)
         for p in (g.p1, g.p2):
+            if g.mode == "trial" and p.team == 2:
+                continue        # 起灯模式里没有对手
             self.draw_player(surf, p)
         if g.lantern.held is not None:
             # 持灯时灯画在人身上层：身子在后、球在前，手再压在球面上
@@ -1144,22 +1522,27 @@ class Renderer:
         phi = math.atan2(p.diry, p.dirx)
         ux, uy = math.cos(phi), math.sin(phi)
         nx, ny = -uy, ux
-        if math.hypot(L.x - p.x, L.y - p.y) > L.r + 40:
+        if math.hypot(L.x - p.x, L.y - p.y) > L.r + CFG["head_h"] + 26:
             return   # 球被边界钳住离人太远，就不硬画胳膊
         for sgn in (-1, 1):
-            hx = L.x - ux * (L.r * 0.52) + nx * (L.r * 0.44) * sgn
-            hy = L.y - uy * (L.r * 0.52) + ny * (L.r * 0.44) * sgn
-            sx = p.x + nx * 9 * sgn + ux * 2
-            sy = p.y - 8 + ny * 9 * sgn + uy * 2
+            # 小人始终是正立的贴图，所以手要按"屏幕左右"分，不能按朝向分，
+            # 否则朝上跑的时候两条胳膊会叠成一根竖棍。
+            hx = L.x + L.r * 0.50 * sgn
+            hy = L.y + L.r * 0.56 - 4.0 * sgn * abs(math.sin(phi))
+            sx = p.x + 16 * sgn
+            sy = p.y - 69
             # 球被边界钳住时才可能出现远距离，胳膊长度限死
             dx, dy = hx - sx, hy - sy
             d = math.hypot(dx, dy)
-            if d > 44:
-                hx, hy = sx + dx / d * 44, sy + dy / d * 44
-            # 胳膊压在球面上，才读得出是"抱"
-            pygame.draw.line(surf, col, (sx, sy), (hx, hy), 4)
-            pygame.draw.circle(surf, (216, 186, 146), (int(hx), int(hy)), 3.8)
-            pygame.draw.circle(surf, (12, 10, 8), (int(hx), int(hy)), 3.8, 1)
+            if d > 56:
+                hx, hy = sx + dx / d * 56, sy + dy / d * 56
+            # 手肘往外折一下，胳膊才不是一根直棍
+            mx = (sx + hx) * 0.5 + 6 * sgn
+            my = (sy + hy) * 0.5 - 2
+            pygame.draw.line(surf, col, (sx, sy), (mx, my), 4)
+            pygame.draw.line(surf, col, (mx, my), (hx, hy), 4)
+            pygame.draw.circle(surf, (216, 186, 146), (int(hx), int(hy)), 4.2)
+            pygame.draw.circle(surf, (12, 10, 8), (int(hx), int(hy)), 4.2, 1)
 
     def draw_pedestal(self, surf, ped, team, label):
         cache = getattr(self, "_ped_cache", None)
@@ -1269,11 +1652,42 @@ class Renderer:
         if lit and L.fire < CFG["fire_dim"]:
             flick = 0.55 + 0.45 * abs(math.sin(g.tick / 7.0 + random.random() * 0.6))
 
+        vy = L.y - L.air_h        # 空中时球往上抬，影子留在地上
+
+        # 影子：飞得越高越小越淡
+        # 顶在头上时 L.y 是"头的位置"，影子要落回脚下，否则像糊了一顶黑帽子
+        sh = 1.0 - min(1.0, L.air_h / (CFG["flight_h"] * 1.2))
+        sw = int(L.r * (1.9 + 0.5 * sh))
+        shs = pygame.Surface((sw, int(sw * 0.42)), pygame.SRCALPHA)
+        ga = int(70 + 90 * sh)
+        if L.held is not None:
+            sw = int(L.r * 1.55)
+            shs = pygame.Surface((sw, int(sw * 0.40)), pygame.SRCALPHA)
+            ga = 64
+        pygame.draw.ellipse(shs, (6, 5, 4, ga), pygame.Rect(0, 0, sw, int(shs.get_height())))
+        gy = L.y + (CFG["head_h"] if L.held is not None else 0.0)
+        surf.blit(shs, (int(L.x - sw / 2), int(gy + L.r * 0.62)))
+
+        # 落点提示：飞行中在地面画一个虚圈；进可接窗口时换成实线圈，谁都能接
+        if L.air_t > 0:
+            lx = clamp(L.x + L.vx * L.air_t, L.r + 26, W - L.r - 26)
+            ly = clamp(L.y + L.vy * L.air_t, L.r + 26, H - L.r - 26)
+            if L.air_t <= CFG["catch_t"]:
+                pygame.draw.circle(surf, (104, 94, 76), (int(lx), int(ly)),
+                                   int(CFG["catch_r"]) + 1, 6)
+                pygame.draw.circle(surf, (240, 229, 202), (int(lx), int(ly)),
+                                   int(CFG["catch_r"]), 2)
+            else:
+                for k in range(12):
+                    a = math.tau * k / 12
+                    pygame.draw.circle(surf, (168, 148, 116),
+                                       (int(lx + math.cos(a) * 30), int(ly + math.sin(a) * 30)), 1)
+
         if lit:
-            size = int(230 * (0.55 + frac * 0.7))
+            size = int(150 * (0.55 + frac * 0.6))
             gl = pygame.transform.smoothscale(self.glow, (size, size))
-            gl.set_alpha(int(150 * frac * flick))
-            surf.blit(gl, (L.x - size // 2, L.y - size // 2), special_flags=pygame.BLEND_ADD)
+            gl.set_alpha(int(96 * frac * flick))
+            surf.blit(gl, (L.x - size // 2, vy - size // 2), special_flags=pygame.BLEND_ADD)
 
         ang = math.degrees(L.spin)
         scale = (L.r * 2.0) / 180.0
@@ -1283,20 +1697,21 @@ class Renderer:
             img = pygame.transform.rotozoom(self.sphere_base, ang, scale)
             img = img.copy()
             img.fill((110, 110, 110, 255), special_flags=pygame.BLEND_RGBA_MULT)
-        surf.blit(img, img.get_rect(center=(L.x, L.y)))
+        surf.blit(img, img.get_rect(center=(L.x, vy)))
 
         if lit:
             rr = int(5 + 3 * frac + (random.random() * 2 if frac < CFG["fire_dim"] / CFG["fire_max"] else 0))
             core = pygame.Surface((rr * 2 + 2, rr * 2 + 2), pygame.SRCALPHA)
-            pygame.draw.circle(core, (255, 240, 200, 235), (rr + 1, rr + 1), rr)
+            pygame.draw.circle(core, (255, 232, 176, 235), (rr + 1, rr + 1), rr)
             pygame.draw.circle(core, (255, 190, 110, 120), (rr + 1, rr + 1), rr + 2, 2)
-            surf.blit(core, (L.x - rr - 1, L.y - rr - 1))
+            surf.blit(core, (L.x - rr - 1, vy - rr - 1))
 
         # 火焰环
         col = COL_FIRE if lit else (107, 92, 68)
-        self.arc(surf, L.x, L.y, L.r + 11, frac, col, 2)
-        if not lit and L.relight_t > 0:
-            self.arc(surf, L.x, L.y, L.r + 18, L.relight_t / CFG["relight_time"], COL_PAPER, 3)
+        self.arc(surf, L.x, vy, L.r + 11, frac, col, 2)
+        # 死灯被抱着跑：复燃进度圈
+        if not lit and L.held is not None and L.run_t > 0:
+            self.arc(surf, L.x, vy, L.r + 18, L.run_t / CFG["relight_run"], COL_PAPER, 3)
 
     def arc(self, surf, x, y, radius, frac, col, width):
         if frac <= 0:
@@ -1310,9 +1725,10 @@ class Renderer:
 
     # ---------- 小人 ----------
     def make_figure(self, team, pose):
-        """立姿小人：短打上衣、纸色腰带、灯笼裤、绑腿、头巾。不做旋转，朝向另画。"""
-        s = pygame.Surface((FIG_S, FIG_S + 8), pygame.SRCALPHA)
-        cx, cy = FIG_S // 2, FIG_S // 2 + 4
+        """舞灯人：短打上衣、立领斜襟、红绸腰带、灯笼裤、绑腿布条、布鞋、扎头巾。
+        正立的贴图，朝向和胳膊另画。比例按"举得起一颗大灯的人"来定：肩宽、腿沉。"""
+        s = pygame.Surface((96, 108), pygame.SRCALPHA)
+        cx, cy = 48, 56
         col = COL_RED if team == 1 else COL_WHITE
         pants = (34, 29, 23) if team == 1 else (40, 37, 32)
         ink = (12, 10, 8)
@@ -1320,48 +1736,71 @@ class Renderer:
         paper = (236, 226, 202)
         lean = -3 if pose == "carry" else (3 if pose == "dash" else 0)
 
-        # 灯笼裤 + 绑腿 + 布鞋
-        spread = 7 if pose == "carry" else (6 if pose == "dash" else 4)
+        # 灯笼裤：腰窄脚宽，膝盖处最鼓，裤脚收口
+        spread = 15 if pose == "carry" else (14 if pose == "dash" else 12)
         for sgn in (-1, 1):
-            x1 = cx + sgn * 4
-            x2 = cx + sgn * spread
-            pygame.draw.polygon(s, pants, [(x1 - 4, cy + 6), (x1 + 4, cy + 6),
-                                           (x2 + 3, cy + 24), (x2 - 3, cy + 24)])
-            pygame.draw.line(s, paper, (x2 - 3, cy + 21), (x2 + 3, cy + 21), 2)
-            pygame.draw.ellipse(s, (24, 20, 16),
-                                pygame.Rect(int(x2) - 5, cy + 24, 11, 5))
+            hip_x = cx + sgn * 6
+            knee_x = cx + sgn * (spread * 0.72)
+            foot_x = cx + sgn * spread
+            pygame.draw.polygon(s, pants, [
+                (hip_x - 6, cy + 4), (hip_x + 6, cy + 4),
+                (knee_x + 7, cy + 15), (foot_x + 5, cy + 27),
+                (foot_x - 5, cy + 27), (knee_x - 7, cy + 15)])
+            # 绑腿：两道布条
+            pygame.draw.rect(s, paper, pygame.Rect(int(foot_x) - 6, cy + 23, 12, 3))
+            pygame.draw.rect(s, paper, pygame.Rect(int(foot_x) - 6, cy + 27, 12, 3))
+            pygame.draw.line(s, ink, (foot_x - 6, cy + 24), (foot_x + 6, cy + 24), 1)
+            # 布鞋
+            pygame.draw.ellipse(s, (24, 20, 16), pygame.Rect(int(foot_x) - 8, cy + 31, 17, 7))
 
-        # 短打上衣
-        top = [(cx - 9 + lean, cy - 12), (cx + 9 + lean, cy - 12),
-               (cx + 7, cy + 5), (cx - 7, cy + 5)]
+        # 裆部：两腿之间填一块，别让两条腿看着是两根柱子
+        pygame.draw.polygon(s, pants, [(cx - 7, cy + 4), (cx + 7, cy + 4),
+                                       (cx + 5, cy + 16), (cx - 5, cy + 16)])
+
+        # 短打上衣：肩宽，下摆略收
+        top = [(cx - 13 + lean, cy - 22), (cx + 13 + lean, cy - 22),
+               (cx + 10, cy + 7), (cx - 10, cy + 7)]
         pygame.draw.polygon(s, col, top)
         pygame.draw.polygon(s, ink, top, 1)
-        # 衣襟
-        pygame.draw.line(s, ink, (cx + lean, cy - 10), (cx + 1, cy + 3), 1)
-        # 腰带
-        pygame.draw.rect(s, paper, pygame.Rect(cx - 7, cy + 1, 14, 3))
-        pygame.draw.line(s, ink, (cx - 7, cy + 4), (cx + 7, cy + 4), 1)
-        # 背后的一点红绸
-        pygame.draw.line(s, COL_RED, (cx - 6, cy + 5), (cx - 8, cy + 9), 2)
+        # 立领（纸色一抹）+ 斜襟
+        pygame.draw.line(s, paper, (cx - 4 + lean, cy - 21), (cx + 4 + lean, cy - 21), 2)
+        pygame.draw.line(s, ink, (cx + lean, cy - 19), (cx + 5, cy + 5), 1)
+        # 云肩：肩上披的一圈滚边，袖口也来一道，衣服才不是一块红布
+        pygame.draw.arc(s, paper, pygame.Rect(int(cx - 15 + lean), int(cy - 27), 30, 20),
+                        0.25, math.pi - 0.25, 2)
+        for sgn in (-1, 1):
+            pygame.draw.line(s, paper, (cx + sgn * 13 + lean, cy - 17),
+                             (cx + sgn * 12 + lean, cy - 12), 1)
+        # 红绸腰带：纸色主带 + 两道垂下来的绸尾
+        pygame.draw.rect(s, paper, pygame.Rect(cx - 11, cy + 4, 22, 5))
+        pygame.draw.line(s, ink, (cx - 11, cy + 9), (cx + 11, cy + 9), 1)
+        pygame.draw.line(s, COL_RED, (cx - 8, cy + 9), (cx - 11, cy + 21), 2)
+        pygame.draw.line(s, COL_RED, (cx - 4, cy + 9), (cx - 6, cy + 16), 2)
 
         # 脖子 + 头
-        pygame.draw.line(s, skin, (cx + lean * 0.6, cy - 12), (cx + lean, cy - 15), 3)
-        pygame.draw.circle(s, skin, (cx + lean, cy - 16.5), 6.6)
-        pygame.draw.circle(s, ink, (cx + lean, cy - 16.5), 6.6, 1)
-        # 头巾：绕头一圈的布带
-        pygame.draw.arc(s, col, pygame.Rect(int(cx + lean - 6.6), int(cy - 23),
-                                            13, 13), 0.1, math.pi - 0.1, 3)
-        # 头巾的结，垂在脑后
-        pygame.draw.line(s, COL_RED, (cx + lean - 5.6, cy - 20.5), (cx + lean - 9, cy - 17), 2)
-        pygame.draw.line(s, COL_RED, (cx + lean - 5.6, cy - 20.5), (cx + lean - 9.5, cy - 13.5), 2)
+        pygame.draw.line(s, skin, (cx + lean * 0.6, cy - 21), (cx + lean, cy - 27), 4)
+        pygame.draw.circle(s, skin, (cx + lean, cy - 31), 9)
+        pygame.draw.circle(s, ink, (cx + lean, cy - 31), 9, 1)
+        # 眉眼：舞灯的人都黑，脸上一笔眉眼就够
+        for sgn in (-1, 1):
+            pygame.draw.line(s, ink, (cx + lean + sgn * 3.6 - 1.4, cy - 34),
+                             (cx + lean + sgn * 3.6 + 1.8, cy - 34), 1)
+            pygame.draw.circle(s, ink, (int(cx + lean + sgn * 3.6), int(cy - 30)), 1)
+        pygame.draw.line(s, (126, 96, 72), (cx + lean - 2, cy - 25), (cx + lean + 2, cy - 25), 1)
+
+        # 头巾：额上一道布带，脑后两条带子甩出去
+        pygame.draw.arc(s, col, pygame.Rect(int(cx + lean - 9), int(cy - 41), 18, 18),
+                        0.05, math.pi - 0.05, 4)
+        pygame.draw.line(s, paper, (cx + lean - 8, cy - 36), (cx + lean - 13, cy - 31), 1)
+        pygame.draw.line(s, COL_RED, (cx + lean - 9, cy - 38), (cx + lean - 16, cy - 27), 2)
+        pygame.draw.line(s, COL_RED, (cx + lean - 9, cy - 38), (cx + lean - 14, cy - 20), 2)
         return s
 
     def figure(self, team, pose):
         key = (team, pose)
         if key not in self.fig_cache:
             base = self.make_figure(team, pose)
-            w, h = base.get_size()
-            self.fig_cache[key] = pygame.transform.rotozoom(base, 0, 1.34)
+            self.fig_cache[key] = pygame.transform.rotozoom(base, 0, 1.45)
         return self.fig_cache[key]
 
     def draw_player(self, surf, p):
@@ -1371,7 +1810,7 @@ class Renderer:
 
         # 影子
         pygame.draw.ellipse(surf, (9, 7, 5),
-                            pygame.Rect(int(x) - 18, int(y) + 17, 36, 12))
+                            pygame.Rect(int(x) - 23, int(y) + 17, 46, 15))
 
         # 冲刺拖影
         if p.dash_t > 0:
@@ -1384,7 +1823,7 @@ class Renderer:
 
         pose = "carry" if p.holding else ("dash" if p.dash_t > 0 else "idle")
         img = self.figure(p.team, pose)
-        surf.blit(img, img.get_rect(center=(int(x), int(y) - 6)))
+        surf.blit(img, img.get_rect(center=(int(x), int(y) - 34)))
 
         # 手臂：按朝向画在屏幕空间
         phi = math.atan2(p.diry, p.dirx)
@@ -1397,18 +1836,20 @@ class Renderer:
         else:
             reach, side = 13, 7
         for sgn in (-1, 1):
-            sx = x + sgn * 9
-            sy = y - 8
+            if p.holding:
+                break          # 举灯的胳膊由 draw_grip 画在球上，这里不重复
+            sx = x + sgn * 16
+            sy = y - 69
             hx = sx + ux * reach + nx * side * sgn
             hy = sy + uy * reach + ny * side * sgn
             mx, my = (sx + hx) / 2 + nx * 2.2 * sgn, (sy + hy) / 2 + ny * 2.2 * sgn
-            pygame.draw.line(surf, col, (sx, sy), (mx, my), 3)
-            pygame.draw.line(surf, col, (mx, my), (hx, hy), 3)
-            pygame.draw.circle(surf, (216, 186, 146), (int(hx), int(hy)), 2.6)
-            pygame.draw.circle(surf, (12, 10, 8), (int(hx), int(hy)), 2.6, 1)
+            pygame.draw.line(surf, col, (sx, sy), (mx, my), 4)
+            pygame.draw.line(surf, col, (mx, my), (hx, hy), 4)
+            pygame.draw.circle(surf, (216, 186, 146), (int(hx), int(hy)), 3.8)
+            pygame.draw.circle(surf, (12, 10, 8), (int(hx), int(hy)), 3.8, 1)
 
         # 地面朝向箭头
-        ax, ay = x + ux * 24, y + 20 + uy * 8
+        ax, ay = x + ux * 26, y + 26 + uy * 8
         nx2, ny2 = -uy, ux
         pygame.draw.lines(surf, (*col, 110), False,
                           [(ax - nx2 * 5 - ux * 6, ay - ny2 * 5 - uy * 3),
@@ -1465,11 +1906,29 @@ class Renderer:
         pygame.draw.line(surf, (36, 31, 25), (W // 2 - 107, 109), (W // 2 + 107, 109), 1)
 
         hot = g.time <= 10
-        self.text(surf, str(max(0, int(math.ceil(g.time)))), 41,
-                  COL_RED if hot else COL_PAPER, (W // 2, 22), serif=True, align="center")
-        self.seg_bar(surf, W // 2 - 89, 78, 18,
-                     int(18 * g.time / CFG["round_time"]), 7, 4, 3,
-                     COL_RED if hot else (148, 134, 110))
+        if g.mode == "trial":
+            self.text(surf, "起 灯", 30, COL_PAPER, (W // 2, 22), serif=True, align="center")
+            steps = ("① 走过去，把灯顶起来", "② 按冲刺，把灯抛出去",
+                     "③ 冲进白圈，把它接回来", "④ 顶进你的赤灯座，稳住 3 秒")
+            if g.trial_done:
+                self.text(surf, "起灯礼成 · 顶、抛、接、进座，你都会了", 17, COL_FIRE,
+                          (W // 2, 74), align="center")
+                self.text(surf, "Enter 或 Esc 回起始页 · R 再练一次", 13, COL_DIM,
+                          (W // 2, H - 108), align="center", alpha=200)
+            elif g.trial_step < 4:
+                self.text(surf, steps[g.trial_step], 17, (216, 202, 172),
+                          (W // 2, 74), align="center")
+            for i in range(4):
+                col = COL_RED if i <= g.trial_step and not g.trial_done else (86, 76, 60)
+                if g.trial_done:
+                    col = COL_RED
+                pygame.draw.circle(surf, col, (W // 2 - 27 + i * 18, 100), 3)
+        else:
+            self.text(surf, str(max(0, int(math.ceil(g.time)))), 41,
+                      COL_RED if hot else COL_PAPER, (W // 2, 22), serif=True, align="center")
+            self.seg_bar(surf, W // 2 - 89, 78, 18,
+                         int(18 * g.time / CFG["round_time"]), 7, 4, 3,
+                         COL_RED if hot else (148, 134, 110))
 
         # 火
         nf = int(math.ceil(L.fire / CFG["fire_max"] * 10))
@@ -1487,6 +1946,8 @@ class Renderer:
 
         # 队名牌与力气竹节
         for p in (g.p1, g.p2):
+            if g.mode == "trial" and p.team == 2:
+                continue
             col = COL_RED if p.team == 1 else COL_WHITE
             left = p.team == 1
             x = 46 if left else W - 46
@@ -1503,24 +1964,35 @@ class Renderer:
 
         # 提示
         tip = ""
-        if L.fire <= 0:
-            tip = "灯已熄灭 · 站定不动 %.1f 秒续火" % CFG["relight_time"]
+        if g.mode == "trial":
+            # 起灯模式的提示已经写在上面的步骤条里，底部不再叠一句
+            pass
+        elif L.air_t > 0:
+            tip = "灯在飞 · 冲进落点圈按冲刺去接，站着干等会被砸"
+        elif L.fire <= 0:
+            if L.held is not None:
+                tip = "死灯 · 抱着它跑 %.1f 秒就复燃" % max(0.0, CFG["relight_run"] - L.run_t)
+            else:
+                tip = "灯已熄灭 · 抢起来抱着跑 2 秒就复燃"
         elif L.adopt > 0:
             tip = "%s方落座中 · %.1f 秒" % ("赤" if L.adopt_side == 1 else "白",
                                           CFG["adopt_time"] - L.adopt)
         elif g.mode == "ai" and L.held == 2:
             behind = ((g.p1.x - g.p2.x) * g.p2.dirx + (g.p1.y - g.p2.y) * g.p2.diry) < 0.0
             tip = "你在灯后 · 背后撞不掉灯，绕到前方再撞" if behind else "你在灯前 · 冲刺撞他，灯就脱手"
-        elif L.held == 1 and g.p1.stamina < 32:
-            tip = "力气将尽 · 放手可回力气，但灯会落地"
+        elif L.held == 1:
+            if g.p1.stamina < 32:
+                tip = "力气将尽 · 冲刺抛灯进灯座，别硬扛"
+            else:
+                tip = "顶灯不能冲刺 · 按冲刺就把灯抛出去，落地还会砸人"
         elif L.fire <= CFG["fire_dim"] and L.held is not None:
-            tip = "火弱 · 再撞一次就熄"
+            tip = "火弱 · 再摔一次就熄"
         if tip:
             self.text(surf, tip, 17, COL_RED if L.fire <= 0 else COL_DIM,
                       (W // 2, H - 108), align="center", alpha=205)
 
-        if g.phase == "play" and (CFG["round_time"] - g.time) < 8:
-            hint = "左：WASD + Shift     右：方向键 + 右Ctrl / 小键盘1" if g.mode == "pvp" else "WASD 移动 · Shift 冲刺 · 放手才回力气"
+        if g.mode != "trial" and g.phase == "play" and (CFG["round_time"] - g.time) < 8:
+            hint = "左：WASD + J/Shift     右：方向键 + 右Ctrl / 小键盘1" if g.mode == "pvp" else "WASD 移动 · J 或 Shift 冲刺 · 顶灯时按冲刺＝把灯抛出去"
             self.text(surf, hint, 14, COL_DIM, (W // 2, H - 64), align="center",
                       alpha=int(130 * max(0.0, 1 - (CFG["round_time"] - g.time) / 8)))
 
@@ -1556,11 +2028,14 @@ class Renderer:
 class App:
     def __init__(self):
         pygame.init()
-        pygame.display.set_caption("夺黑心 · 非遗滚灯竞技原型")
+        pygame.display.set_caption("舞火夺灯 · 非遗滚灯竞技")
         try:
-            ip = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "夺黑心_icon.png")
-            if os.path.exists(ip):
-                pygame.display.set_icon(pygame.image.load(ip))
+            base = os.path.dirname(os.path.abspath(sys.argv[0]))
+            for nm in ("舞火夺灯_icon.png", "夺黑心_icon.png"):
+                ip = os.path.join(base, nm)
+                if os.path.exists(ip):
+                    pygame.display.set_icon(pygame.image.load(ip))
+                    break
         except Exception:
             pass
         self.screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
@@ -1571,6 +2046,8 @@ class App:
         self.game = Game("ai")
         self.scene = "boot"           # boot | start | play | end
         self.boot_t = 0.0
+        self.promo_t = 0.0
+        self.promo_rect = pygame.Rect(985, 214, 346, 282)
         self.boot_guard = 0.0
         self.boot_hit = False
         self.boot_lantern = Lantern()
@@ -1583,11 +2060,12 @@ class App:
         self.raw_prev = {}
         self.diag_frames = 0
         self.focus_window()
-        # 后台悄悄问一次有没有新版本，别卡启动
-        try:
-            threading.Thread(target=check_update, daemon=True).start()
-        except Exception:
-            pass
+        # 后台悄悄问一次有没有新版本，别卡启动（试验版不联网，免得被正式版覆盖）
+        if not EXPERIMENT:
+            try:
+                threading.Thread(target=check_update, daemon=True).start()
+            except Exception:
+                pass
 
     def focus_window(self):
         if not HAS_RAW:
@@ -1728,31 +2206,65 @@ class App:
                     y2 = y1 - ln * 0.42
                     pygame.draw.line(w, (62, 52, 38), (x1, y1), (x2, y2), 1)
 
-        # 3) 标题从左往右写出
+        # 3) 标题：行楷四字，一字一簇火，从灯芯里依次亮起来
         tt = t - self.BOOT_ROLL - 0.16
         if tt > 0:
-            prog = min(1.0, tt / 0.46)
-            x0 = 800 - 156
-            cut = x0 + int(330 * prog) + 8
-            oc = w.get_clip()
-            w.set_clip(pygame.Rect(0, 0, cut, H))
-            r.text(w, "夺", 92, COL_PAPER, (x0, 296), serif=True)
-            r.text(w, "黑心", 92, COL_RED, (x0 + 104, 296), serif=True)
-            w.set_clip(oc)
+            ctx, cty = 800, 342
+            # 底纹：一圈往外扎出去的竹篾，像滚灯剖开的经线
+            weave = pygame.Surface((W, H), pygame.SRCALPHA)
+            k_in = min(1.0, tt / 0.5)
+            for i in range(20):
+                a = math.tau * i / 20 + 0.09
+                r0 = 186 + (i % 3) * 24
+                r1 = r0 + int(66 * k_in)
+                x1, y1 = ctx + math.cos(a) * r0, cty + math.sin(a) * r0 * 0.44
+                x2, y2 = ctx + math.cos(a) * r1, cty + math.sin(a) * r1 * 0.44
+                pygame.draw.line(weave, (92, 72, 46, 110), (x1, y1), (x2, y2), 1)
+            pygame.draw.ellipse(weave, (104, 82, 52, 130),
+                                pygame.Rect(ctx - 186, cty - 82, 372, 164), 2)
+            w.blit(weave, (0, 0))
+
+            for i, (ch, colr) in enumerate((("舞", COL_PAPER), ("火", COL_PAPER),
+                                            ("夺", COL_RED), ("灯", COL_RED))):
+                k = clamp(tt / 0.34 - i * 0.26, 0.0, 1.0)
+                if k <= 0.001:
+                    continue
+                x = ctx - 172 + i * 86
+                # 字背后的火光：字是点着的，不是印上去的
+                gs = int(160 + 46 * k)
+                gimg = pygame.transform.smoothscale(r.glow, (gs, gs))
+                gimg.set_alpha(int(66 * k * (0.82 + 0.18 * math.sin(t * 5.2 + i * 1.4))))
+                w.blit(gimg, (x + 43 - gs // 2, cty - gs // 2), special_flags=pygame.BLEND_ADD)
+                r.text(w, ch, 94, colr, (x, cty - 52), brush=True, alpha=int(255 * k))
+                # 字下一道篾：两截竹片，跟字一起亮
+                seg = int(70 * k)
+                pygame.draw.line(w, (70, 56, 38), (x + 8, cty + 58), (x + 8 + seg, cty + 58), 3)
+                pygame.draw.line(w, (150, 124, 86), (x + 8, cty + 56), (x + 8 + seg, cty + 56), 1)
+
+            # 朱印：标题右下角盖一枚，印文是"灯"
+            if tt > 0.86:
+                k = clamp((tt - 0.86) / 0.22, 0.0, 1.0)
+                sx, sy = ctx + 226, cty + 6
+                stamp = pygame.Surface((56, 56), pygame.SRCALPHA)
+                pygame.draw.rect(stamp, (150, 40, 26, int(220 * k)), pygame.Rect(0, 0, 56, 56))
+                pygame.draw.rect(stamp, (222, 198, 168, int(200 * k)), pygame.Rect(3, 3, 50, 50), 1)
+                r.text(stamp, "灯", 30, (238, 224, 198), (28, 28), align="center",
+                       alpha=int(240 * k), brush=True)
+                w.blit(stamp, (int(sx), int(sy - 14 * (1 - k))))
 
         # 4) 副标题与横线
         if tt > 0.34:
             k = min(1.0, (tt - 0.34) / 0.34)
             line_w = int(268 * k)
-            pygame.draw.line(w, (66, 56, 42), (800 - line_w // 2, 414),
-                             (800 + line_w // 2, 414), 1)
-            r.text(w, "非遗滚灯 · 竞技原型", 19, (176, 160, 132),
-                   (800, 438), align="center", serif=True, alpha=int(210 * k))
+            pygame.draw.line(w, (66, 56, 42), (800 - line_w // 2, 424),
+                             (800 + line_w // 2, 424), 1)
+            r.text(w, "非遗滚灯 · 顶灯竞技", 19, (176, 160, 132),
+                   (800, 444), align="center", serif=True, alpha=int(210 * k))
 
         if tt > 0.62:
             k = min(1.0, (tt - 0.62) / 0.3)
-            r.text(w, "竹篾十二根 · 外滚内立 · 烛火不灭", 13, (152, 134, 108),
-                   (800, 736), align="center", alpha=int(180 * k))
+            r.text(w, "竹篾为骨 · 烛火为心 · 灯不落地火就不灭", 14, (162, 142, 112),
+                   (800, 736), align="center", alpha=int(190 * k))
             r.text(w, "任意键 / 点击 跳过", 12, (120, 106, 84),
                    (W - 34, H - 26), align="right", alpha=int(150 * k))
 
@@ -1764,6 +2276,176 @@ class App:
             w.blit(fade, (0, 0))
 
     # ---------- 界面 ----------
+    def draw_promo(self, w):
+        """开始页右侧循环放映的小片子：起灯 → 顶灯 → 行灯 → 抛接 → 落座，十四秒一轮。"""
+        r = self.r
+        st = self.promo_t % 14.0
+        cx, floor = 1152.0, 462.0
+        rb = 40.0
+        H = 118.0
+        yc = floor - 0.361 * H                 # 小人贴图中心
+        head_top = yc - 0.314 * H
+        ball_head = head_top - rb + 8          # 顶在头上时的球心
+        sh_y = yc - 0.222 * H                  # 肩
+
+        # 台口：一道细框、一束顶光、一条台面线；框是可点的，点开跳滚灯实拍
+        self.promo_rect = pygame.Rect(985, 214, 346, 282)
+        hover = self.promo_rect.collidepoint(self.mouse_world())
+        edge = (198, 160, 98) if hover else (64, 53, 38)
+        pygame.draw.rect(w, edge, self.promo_rect, 1)
+        for dx, dy in ((0, 0), (338, 0), (0, 274), (338, 274)):
+            c = (226, 190, 126) if hover else (128, 108, 78)
+            pygame.draw.line(w, c, (985 + dx, 214 + dy), (985 + dx + 8, 214 + dy), 1)
+            pygame.draw.line(w, c, (985 + dx, 214 + dy), (985 + dx, 214 + dy + 8), 1)
+        gsz = None
+        # 顶光：从框顶往下渐隐的一片暖色，不是糊上去的一团
+        shaft = pygame.Surface((346, 272), pygame.SRCALPHA)
+        for yy in range(272):
+            a = int(30 * (1 - yy / 272.0) ** 1.6)
+            if a > 0:
+                pygame.draw.line(shaft, (238, 158, 96, a), (0, yy), (346, yy))
+        w.blit(shaft, (985, 214))
+        pygame.draw.line(w, (58, 48, 34), (cx - 156, floor), (cx + 156, floor), 1)
+        r.text(w, "滚灯小样", 11, (128, 112, 88), (995, 222), alpha=170)
+        # 提示：这块能点，点了去看真的滚灯
+        r.text(w, "看真滚灯 ↗" if hover else "点击看真滚灯 ↗", 11,
+               (242, 202, 132) if hover else (172, 152, 120), (1322, 224), align="right",
+               alpha=235 if hover else 205)
+
+        # 画里的东西一律裁在框里，别让光晕漫到框外去
+        old_clip = w.get_clip()
+        w.set_clip(self.promo_rect.inflate(-2, -2))
+
+        bx, by, spin = cx, ball_head, 0.0
+        fire, person, px = 92.0, 0.0, cx
+        ped, stamp, cap = 0.0, 0.0, ""
+
+        if st < 3.0:                            # 一 · 起灯：灯从左边滚进来
+            p = st / 3.0
+            e = 1 - (1 - p) ** 2
+            bx = 1012 + (cx - 1012) * e
+            by = floor - rb - 2 - 4 * abs(math.sin(p * 9))
+            spin = -(bx - 1012) / rb * 0.6
+            fire = 58 + 34 * e
+            cap = "一 · 起灯"
+        elif st < 5.8:                          # 二 · 顶灯：灯贴着身侧抬起来，再上头
+            p = (st - 3.0) / 2.8
+            e = p * p * (3 - 2 * p)
+            bx = cx + 58 * (1 - e) ** 1.15
+            by = (floor - rb - 2) + (ball_head - (floor - rb - 2)) * e
+            person = min(1.0, p * 2.6)
+            cap = "二 · 顶灯"
+        elif st < 8.6:                          # 三 · 行灯：顶着走两步
+            p = (st - 5.8) / 2.8
+            px = cx + 28 * math.sin(p * math.tau)
+            bx = px + 3 * math.sin(p * math.tau * 2)
+            by = ball_head - 2 * abs(math.sin(p * math.tau * 2))
+            person = 1.0
+            spin = p * math.tau
+            cap = "三 · 行灯"
+        elif st < 11.2:                         # 四 · 抛接：抡起来，再接回头顶
+            p = (st - 8.6) / 2.6
+            person = 1.0
+            if p < 0.62:
+                q = p / 0.62
+                bx = px + 22 * q
+                by = ball_head - 68 * 4 * q * (1 - q)
+                spin = q * 4.6
+            else:
+                q = (p - 0.62) / 0.38
+                bx = px + 22 * (1 - q)
+                by = ball_head - 0.6 * 10 * q
+                spin = 4.6 * (1 - q * 0.5)
+            fire = 86.0
+            cap = "四 · 抛接"
+        else:                                    # 五 · 落座：灯归座，火头一旺
+            p = (st - 11.2) / 2.8
+            e = p * p * (3 - 2 * p)
+            person = max(0.0, 1.0 - p * 3.2)
+            px = cx + 34 * min(1.0, p * 3.2)
+            bx = cx + (8 * (1 - e))
+            by = ball_head + (floor - rb - 12 - ball_head) * e
+            ped = min(1.0, p * 3.2)
+            fire = 92 + 8 * e
+            spin = 4.6 * (1 - e)
+            stamp = max(0.0, (p - 0.5) / 0.5)
+            cap = "五 · 落座"
+
+        # 灯座：落座那一段才浮出来
+        if ped > 0.02:
+            pr = 30 * ped
+            pygame.draw.ellipse(w, (8, 6, 5), pygame.Rect(int(cx - pr - 4), int(floor - 6), int(pr * 2 + 8), 14))
+            pygame.draw.ellipse(w, (44, 37, 29), pygame.Rect(int(cx - pr), int(floor - 14), int(pr * 2), int(pr * 0.7)))
+            pygame.draw.ellipse(w, (98, 84, 62), pygame.Rect(int(cx - pr), int(floor - 14), int(pr * 2), int(pr * 0.7)), 2)
+            pygame.draw.ellipse(w, (150, 56, 36), pygame.Rect(int(cx - pr * 0.55), int(floor - 10), int(pr * 1.1), int(pr * 0.36)))
+
+        # 小人：走的是同一套贴图，缩到台口的高度
+        if person > 0.01:
+            sp = r.figure(1, "carry" if st >= 3.0 else "idle")
+            k = H / sp.get_height()
+            sp2 = pygame.transform.smoothscale(sp, (max(1, int(sp.get_width() * k)), int(H)))
+            if person < 0.999:
+                sp2 = sp2.copy()
+                sp2.set_alpha(int(255 * person))
+            w.blit(sp2, sp2.get_rect(center=(int(px), int(yc))))
+
+        # 球
+        sz = int(150 * (0.62 + 0.38 * fire / 100.0))
+        gl = pygame.transform.smoothscale(r.glow, (sz, sz))
+        gl.set_alpha(int(96 * min(1.6, fire / 90.0)))
+        w.blit(gl, (int(bx - sz / 2), int(by - sz / 2)), special_flags=pygame.BLEND_ADD)
+        shs = pygame.Surface((int(rb * 2.1), int(rb * 0.72)), pygame.SRCALPHA)
+        pygame.draw.ellipse(shs, (6, 5, 4, 120), shs.get_rect())
+        w.blit(shs, (int(bx - rb * 1.05), int(floor - rb * 0.30)))
+        bimg = pygame.transform.rotozoom(r.sphere_base, math.degrees(spin), rb * 2.0 / 180.0)
+        w.blit(bimg, bimg.get_rect(center=(int(bx), int(by))))
+        core = pygame.Surface((16, 16), pygame.SRCALPHA)
+        pygame.draw.circle(core, (255, 240, 202, 235), (8, 8), 5)
+        pygame.draw.circle(core, (255, 190, 110, 120), (8, 8), 8, 2)
+        w.blit(core, (int(bx - 8), int(by - 8)))
+        # 火环：一圈顺着火势走，别画成虚线
+        r.arc(w, bx, by, rb + 7, fire / 100.0, COL_FIRE, 2)
+
+        # 抱着／顶着时的手臂，抛到高处也伸着够
+        if person > 0.4:
+            for sgn in (-1, 1):
+                hx = bx + rb * 0.46 * sgn
+                hy = by + rb * 0.56
+                sx, sy = px + 0.12 * H * sgn, sh_y
+                dx, dy = hx - sx, hy - sy
+                d = math.hypot(dx, dy)
+                if d > 0.72 * H:
+                    hx, hy = sx + dx / d * 0.72 * H, sy + dy / d * 0.72 * H
+                mx = (sx + hx) * 0.5 + 5 * sgn
+                my = (sy + hy) * 0.5 - 2
+                pygame.draw.line(w, COL_RED, (sx, sy), (mx, my), 3)
+                pygame.draw.line(w, COL_RED, (mx, my), (hx, hy), 3)
+                pygame.draw.circle(w, (216, 186, 146), (int(hx), int(hy)), 3)
+
+        # 飘起来的火星
+        for k in range(4):
+            ph = self.promo_t * 1.3 + k * 1.7
+            up = ph % 1.0
+            exx = bx + math.sin(ph * 2.6) * rb * 0.8
+            eyy = by - rb * 0.6 - up * 44
+            pygame.draw.circle(w, (255, 178, 98), (int(exx), int(eyy)), 2 if up < 0.5 else 1)
+
+        w.set_clip(old_clip)
+
+        # 字幕
+        if cap:
+            r.text(w, cap, 12, (198, 182, 152), (cx, floor + 14), align="center", alpha=215)
+
+        # 收尾的朱印
+        if stamp > 0.01:
+            sw, sh = 62, 62
+            stp = pygame.Surface((sw, sh), pygame.SRCALPHA)
+            pygame.draw.rect(stp, (152, 42, 26, int(215 * stamp)), pygame.Rect(0, 0, sw, sh))
+            pygame.draw.rect(stp, (228, 204, 174, int(200 * stamp)), pygame.Rect(3, 3, sw - 6, sh - 6), 1)
+            r.text(stp, "太平", 16, (252, 244, 226), (sw // 2, sh // 2), align="center",
+                   alpha=int(245 * stamp))
+            w.blit(stp, (int(cx + 106), int(floor - 102)))
+
     def draw_start(self):
         w = self.world
         w.blit(self.r.bg, (0, 0))
@@ -1772,33 +2454,25 @@ class App:
         veil.fill((6, 5, 4, 176))
         w.blit(veil, (0, 0))
 
-        # 右侧一颗静置的灯，作开场的意象
-        ghost = Lantern()
-        ghost.x, ghost.y = 1150, 386
-        ghost.r = 56
-        ghost.fire = 88
-        ghost.spin = pygame.time.get_ticks() / 4200.0
-        old = self.game.lantern
-        self.game.lantern = ghost
-        self.r.draw_lantern(w, self.game)
-        self.game.lantern = old
-        self.r.text(w, "黑心灯 · 武灯", 16, (238, 226, 202), (1150, 500), align="center")
-        self.r.text(w, "竹篾十二根，内外两球", 13, (168, 152, 126), (1150, 526), align="center")
-        self.r.text(w, "球怎么滚，烛火不灭", 13, (168, 152, 126), (1150, 546), align="center")
-        self.r.text(w, "九套二十七式 · 夺灯者武功最高", 12, (134, 120, 98), (1150, 572), align="center")
+        # 右侧：一段循环放映的滚灯小片子（起灯→顶灯→行灯→抛接→落座）
+        self.draw_promo(w)
+        self.r.text(w, "太平灯 · 武灯", 16, (238, 226, 202), (1150, 512), align="center")
+        self.r.text(w, "竹篾十二根，内外两球", 13, (168, 152, 126), (1150, 538), align="center")
+        self.r.text(w, "球怎么滚，烛火不灭", 13, (168, 152, 126), (1150, 558), align="center")
+        self.r.text(w, "九套二十七式 · 夺灯者武功最高", 12, (134, 120, 98), (1150, 584), align="center")
 
-        self.r.text(w, "非遗滚灯 · 竞技原型 · RULESET " + RULESET, 14, (150, 136, 112), (140, 132))
-        self.r.text(w, "夺", 96, COL_PAPER, (136, 168), serif=True)
-        self.r.text(w, "黑心", 96, COL_RED, (248, 168), serif=True)
-        self.r.text(w, "夺到黑心灯的村坊，武功最高", 18, (176, 160, 134), (142, 286), serif=True)
+        self.r.text(w, "非遗滚灯 · RULESET " + RULESET, 14, (150, 136, 112), (140, 132))
+        self.r.text(w, "舞火", 96, COL_PAPER, (140, 168), brush=True)
+        self.r.text(w, "夺灯", 96, COL_RED, (332, 168), brush=True)
+        self.r.text(w, "灯不落地，火就不灭", 18, (176, 160, 134), (142, 286), serif=True)
 
         pygame.draw.line(w, (52, 46, 37), (140, 336), (900, 336), 1)
 
         rules = [
-            ("一", "场上只有一颗黑心灯（武灯，百余斤）。把它推回自家灯座，", "在光圈里稳住 3 秒即胜。"),
-            ("二", "持灯时力气持续流失，只能靠放手站定回复；但放手后灯落在", "地上，谁都能抢。"),
-            ("三", "灯不能熄。火低于 25 开始变暗，归零则灯灭，须有人站在旁", "边不动 1.5 秒续火。"),
-            ("四", "冲刺撞到持灯者，灯会脱手掉火；但从背后撞不掉灯，只会", "把他推向灯座。"),
+            ("一", "场上只有一颗太平灯。把它顶回自家灯座，在光圈里稳住 3 秒", "即胜；扔进去也算。一局 60 秒。"),
+            ("二", "灯一上手就顶在头上：跑得慢、拐得笨，按冲刺会把灯抡出去。", "抛出去的灯落地会砸人，落地前的最后一瞬能被人接走。"),
+            ("三", "火不怕滚，只怕摔。跑动不掉火，只有被撞、被砸才掉；灯躺", "在地上会自己缓回来。火灭了抱起它跑两秒就复燃，火弱抛不远。"),
+            ("四", "从背后撞不掉灯，只会连人带灯推向灯座；要夺灯得绕到前方。", ""),
         ]
         y = 366
         for num, s1, s2 in rules:
@@ -1807,13 +2481,14 @@ class App:
             self.r.text(w, s2, 18, (201, 191, 166), (188, y + 28), alpha=225)
             y += 70
 
-        self.r.text(w, "W A S D 移动    Shift 冲刺        方向键移动 + 右Ctrl 或 小键盘1 冲刺（双人）        R 重开   F1 调试   M 静音   Esc 退出",
+        self.r.text(w, "W A S D 移动    J 或 Shift 冲刺 / 顶灯时＝抛灯        方向键 + 右Ctrl 或 小键盘1（双人）        1 起灯  2 双人  R 重开  V 看滚灯实拍  Esc 返回",
                       15, COL_DIM, (146, 664), alpha=180)
 
         self.buttons = []
-        self.button(w, pygame.Rect(146, 720, 226, 56), "开始 · 对 AI", "start_ai", solid=True)
-        self.button(w, pygame.Rect(392, 720, 200, 56), "双人同屏", "start_pvp")
-        self.r.text(w, "90 秒一局 · 桌面直接运行", 13, (110, 100, 82), (146, 792), alpha=150)
+        self.button(w, pygame.Rect(146, 720, 176, 56), "起灯 · 入门", "start_trial", solid=True)
+        self.button(w, pygame.Rect(336, 720, 176, 56), "斗灯 · 对 AI", "start_ai")
+        self.button(w, pygame.Rect(526, 720, 176, 56), "斗灯 · 双人同屏", "start_pvp")
+        self.r.text(w, "60 秒一局 · 桌面直接运行", 13, (110, 100, 82), (146, 792), alpha=150)
         self.draw_update_badge(w)
 
     def draw_update_badge(self, w):
@@ -1827,6 +2502,13 @@ class App:
 
         self.r.text(w, "v" + APP_VERSION, 15, (168, 150, 124), (box.x + 16, box.y + 24), serif=True, alpha=215)
         self.r.text(w, "RULESET " + RULESET, 10, (104, 92, 74), (box.x + 16, box.y + 48), alpha=150)
+
+        if EXPERIMENT:
+            self.r.text(w, "试验版 · 不联网更新", 14, (176, 132, 96), (box.right - 16, box.y + 20),
+                        align="right", alpha=225)
+            self.r.text(w, "顶灯 / 抛灯 / 接灯", 11, (146, 130, 106), (box.right - 16, box.y + 44),
+                        align="right", alpha=180)
+            return
 
         if st == "found":
             head = "新版 " + UPD["version"] + " · 按 U 更新"
@@ -1843,7 +2525,7 @@ class App:
         elif st == "error":
             head, col, tail = "更新源暂不可达", (122, 110, 92), ""
         else:
-            head, col, tail = "", (140, 126, 104), ""
+            head, col, tail = "", (140, 126, 104), "启动自检 · 按 U 查更新"
 
         if head:
             self.r.text(w, head, 14, col, (box.right - 16, box.y + 20), align="right", alpha=232)
@@ -1872,7 +2554,7 @@ class App:
         w.blit(veil, (0, 0))
 
         # 右侧署名
-        self.r.text(w, "非遗滚灯 · 夺黑心", 13, (110, 96, 78), (1460, 84), align="right", alpha=150)
+        self.r.text(w, "非遗滚灯", 13, (110, 96, 78), (1460, 84), align="right", alpha=150)
         self.r.text(w, "RULESET " + RULESET, 12, (92, 82, 66), (1460, 106), align="right", alpha=130)
 
         panel = pygame.Surface((560, 224), pygame.SRCALPHA)
@@ -1891,6 +2573,7 @@ class App:
             ("争抢", "%d 次" % st.get("contests", 0)),
             ("撞脱 / 追尾", "%d / %d" % (st.get("hits", 0), st.get("rear", 0))),
             ("脱手", "%d 次" % st.get("drops", 0)),
+            ("接住飞灯", "%d 次" % st.get("catches", 0)),
             ("熄灭 / 续火", "%d / %d" % (st.get("extinguishes", 0), st.get("relights", 0))),
             ("持灯总时长", "%.1f 秒" % st.get("carryTime", 0)),
         ]
@@ -1922,7 +2605,10 @@ class App:
             if HAS_RAW:
                 return
             if e.key == pygame.K_ESCAPE:
-                self.running = False
+                if self.scene in ("play", "end"):
+                    self.do("back")
+                else:
+                    self.running = False
             elif e.key == pygame.K_r and self.scene == "play":
                 self.game.start(self.game.mode)
             elif e.key == pygame.K_F1:
@@ -1933,24 +2619,33 @@ class App:
                 self.do("start_ai")
             elif e.key == pygame.K_2 and self.scene == "start":
                 self.do("start_pvp")
+            elif e.key == pygame.K_1 and self.scene == "start":
+                self.do("start_trial")
             elif e.key == pygame.K_u and self.scene == "start":
                 self.request_update()
+            elif e.key == pygame.K_v and self.scene == "start":
+                self.open_video()
             elif e.key in (pygame.K_RETURN, pygame.K_SPACE) and self.scene == "end":
                 self.do("again")
         elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+            if self.scene == "start" and self.promo_rect.collidepoint(self.mouse_world()):
+                self.open_video()
+                return
             for rect, action in self.buttons:
                 if rect.collidepoint(self.mouse_world()):
                     self.do(action)
                     break
 
     def raw_edges(self):
-        for name in ("esc", "m", "r", "f1", "enter", "space", "2", "u"):
+        for name in ("esc", "m", "r", "f1", "enter", "space", "1", "2", "u", "v"):
             down = key_down(name)
             if down and not self.raw_prev.get(name, False) and self.boot_guard <= 0:
                 self.on_raw(name)
             self.raw_prev[name] = down
 
     def request_update(self):
+        if EXPERIMENT:
+            return
         st = UPD["state"]
         if st in ("found",):
             UPD["state"] = "downloading"
@@ -1963,26 +2658,47 @@ class App:
 
     def on_raw(self, name):
         if name == "esc":
-            self.running = False
+            # 局内按 Esc 是"回起始页"，不是退出程序 —— 先前的设计太硬了
+            if self.scene in ("play", "end"):
+                self.do("back")
+            else:
+                self.running = False
         elif name == "m":
             self.muted = not self.muted
         elif name == "f1":
             self.debug = not self.debug
         elif name == "u" and self.scene == "start":
             self.request_update()
+        elif name == "v" and self.scene == "start":
+            self.open_video()
         elif name == "r" and self.scene == "play":
             self.game.start(self.game.mode)
         elif name == "2" and self.scene == "start":
             self.do("start_pvp")
+        elif name == "1" and self.scene == "start":
+            self.do("start_trial")
         elif name in ("enter", "space"):
             if self.scene == "start":
                 self.do("start_ai")
             elif self.scene == "end":
                 self.do("again")
+            elif self.scene == "play" and self.game.mode == "trial" and self.game.trial_done:
+                self.do("back")
+
+    def open_video(self):
+        """用系统默认浏览器打开滚灯实拍；万一 webbrowser 不认，就走 Windows 的 startfile。"""
+        try:
+            webbrowser.open(VIDEO_URL)
+        except Exception:
+            try:
+                os.startfile(VIDEO_URL)
+            except Exception:
+                pass
 
     def do(self, action):
-        if action in ("start_ai", "start_pvp"):
-            self.game.start("ai" if action == "start_ai" else "pvp")
+        if action in ("start_ai", "start_pvp", "start_trial"):
+            self.game.start({"start_ai": "ai", "start_pvp": "pvp",
+                             "start_trial": "trial"}[action])
             self.scene = "play"
         elif action == "again":
             self.game.start(self.game.mode)
@@ -2007,6 +2723,7 @@ class App:
                 self.raw_edges()
 
             acc += real
+            self.promo_t += real
             if self.boot_guard > 0:
                 self.boot_guard -= real
             if self.scene == "boot":
@@ -2078,7 +2795,7 @@ def main():
         try:
             import ctypes
             ctypes.windll.user32.MessageBoxW(
-                None, tb[-700:], "夺黑心 · 启动失败（详情见 运行时错误.txt）", 0x10)
+                None, tb[-700:], "舞火夺灯 · 启动失败（详情见 运行时错误.txt）", 0x10)
         except Exception:
             pass
 
