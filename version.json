@@ -1,8 +1,8 @@
 {
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "code",
-  "url": "https://raw.githubusercontent.com/pxz127/duheixin/main/duolan_app.py",
-  "size": 73001,
-  "sha256": "0fd22ad20f7e4742cafb7f7a8f762e87705525da959f480e1b9c9592f584bd68",
-  "notes": "首个可更新版本：灯座重做，启动动画去掉刻度线"
+  "url": "https://api.github.com/repos/pxz127/duheixin/contents/duolan_app.py?ref=main",
+  "size": 80588,
+  "sha256": "c38a444aebdfd337ef76b735c718ca6c4516c0b00dfaf1934380bfebae5027ce",
+  "notes": "新增自动更新：开始页右下角提示，按 U 一键升级"
 }

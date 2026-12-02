@@ -6,10 +6,16 @@ ruleset_id = duolan-v0.1  （与 index.html、balance-check.py 同一套参数�
 运行： python duolan_app.py
 依赖： pygame-ce（启动.bat 会自动检查并安装）
 """
+import hashlib
+import json
 import math
 import os
 import random
+import shutil
+import subprocess
 import sys
+import threading
+import urllib.request
 from array import array
 
 import pygame
@@ -37,7 +43,7 @@ VK = {
     "numpad1": 0x61, "end": 0x23,
     "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
     "esc": 0x1B, "enter": 0x0D, "space": 0x20, "2": 0x32,
-    "m": 0x4D, "r": 0x52, "f1": 0x70,
+    "m": 0x4D, "r": 0x52, "f1": 0x70, "u": 0x55,
 }
 
 
@@ -54,6 +60,163 @@ def key_down(name):
         return False
 
 RULESET = "duolan-v0.1"
+
+# ---------- 自动更新 ----------
+# 更新源就是 GitHub 上这个公开仓库：启动时读 version.json，比本地 APP_VERSION 新，
+# 就在开始页挂一行提示，按 U 拉最新的 duolan_app.py，校验 sha256 后替换并重启。
+APP_VERSION = "0.1.1"
+UPDATE_REPO = "pxz127/duheixin"
+UPDATE_BRANCH = "main"
+UPDATE_FILE = "duolan_app.py"
+UPDATE_VJSON = "version.json"
+
+UPD = {
+    "state": "idle",      # idle | checking | found | downloading | ready | latest | error
+    "version": "",
+    "notes": "",
+    "kind": "code",
+    "sha256": "",
+    "size": 0,
+    "prog": 0.0,
+    "err": "",
+    "new_path": "",
+}
+
+
+def _self_path():
+    for p in (sys.argv[0] if sys.argv else "", globals().get("__file__", "")):
+        if p:
+            q = os.path.abspath(p)
+            if os.path.exists(q):
+                return q
+    return os.path.abspath(globals().get("__file__", "duolan_app.py"))
+
+
+def _http(url, timeout=4.0, headers=None):
+    h = {"User-Agent": "duolan-updater/1.0"}
+    if headers:
+        h.update(headers)
+    req = urllib.request.Request(url, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _unpack(payload):
+    """contents API 默认给 base64 包装；raw 那条直接给文件字节。"""
+    if not payload or payload[:1] != b"{":
+        return payload
+    try:
+        obj = json.loads(payload.decode("utf-8", "replace"))
+    except Exception:
+        return payload
+    if isinstance(obj, dict) and obj.get("encoding") == "base64" and obj.get("content"):
+        import base64
+        return base64.b64decode(obj["content"])
+    return payload
+
+
+def fetch_repo_file(path, timeout=4.0):
+    """按 raw -> api raw -> api json 三条通道依次试；国内哪条通就走哪条。"""
+    api = "https://api.github.com/repos/%s/contents/%s?ref=%s" % (UPDATE_REPO, path, UPDATE_BRANCH)
+    cands = [
+        ("https://raw.githubusercontent.com/%s/%s/%s" % (UPDATE_REPO, UPDATE_BRANCH, path), None),
+        (api, {"Accept": "application/vnd.github.raw"}),
+        (api, {"Accept": "application/vnd.github+json"}),
+    ]
+    last = ""
+    for url, hdr in cands:
+        try:
+            return _unpack(_http(url, timeout, hdr))
+        except Exception as ex:
+            last = str(ex)[:120]
+    raise RuntimeError(last or "全部通道不可用")
+
+
+def vtuple(s):
+    out = []
+    for part in str(s).strip().lstrip("vV").split("."):
+        digits = "".join(ch for ch in part if ch.isdigit())
+        out.append(int(digits) if digits and len(digits) < 6 else 0)
+    while len(out) < 3:
+        out.append(0)
+    return tuple(out[:3])
+
+
+def check_update():
+    UPD["state"] = "checking"
+    UPD["err"] = ""
+    try:
+        meta = json.loads(fetch_repo_file(UPDATE_VJSON, 3.5).decode("utf-8", "replace"))
+    except Exception as ex:
+        UPD["state"] = "error"
+        UPD["err"] = str(ex)[:160]
+        return
+    ver = str(meta.get("version", "")).strip()
+    UPD["version"] = ver
+    UPD["notes"] = str(meta.get("notes", ""))[:90]
+    UPD["kind"] = str(meta.get("kind", "code"))
+    UPD["sha256"] = str(meta.get("sha256", "")).lower()
+    try:
+        UPD["size"] = int(meta.get("size", 0))
+    except Exception:
+        UPD["size"] = 0
+    if ver and vtuple(ver) > vtuple(APP_VERSION):
+        UPD["state"] = "found"
+    else:
+        UPD["state"] = "latest"
+
+
+def download_update():
+    UPD["state"] = "downloading"
+    try:
+        data = fetch_repo_file(UPDATE_FILE, 8.0)
+    except Exception as ex:
+        UPD["state"] = "error"
+        UPD["err"] = str(ex)[:160]
+        return
+    if not data or b"APP_VERSION" not in data:
+        UPD["state"] = "error"
+        UPD["err"] = "下载内容不像主程序"
+        return
+    want = UPD.get("sha256") or ""
+    if want and hashlib.sha256(data).hexdigest() != want:
+        UPD["state"] = "error"
+        UPD["err"] = "sha256 校验不符"
+        return
+    path = os.path.join(os.path.dirname(_self_path()), "duolan_app.new.py")
+    try:
+        with open(path, "wb") as fh:
+            fh.write(data)
+    except Exception as ex:
+        UPD["state"] = "error"
+        UPD["err"] = str(ex)[:160]
+        return
+    UPD["new_path"] = path
+    UPD["prog"] = 1.0
+    UPD["state"] = "ready"
+
+
+def apply_update(restart=True):
+    """用下好的 .new.py 顶掉正在跑的脚本，留一份 .bak 好回退。"""
+    new_path = UPD.get("new_path") or ""
+    if not new_path or not os.path.exists(new_path):
+        return False
+    dst = _self_path()
+    try:
+        shutil.copy2(dst, dst + ".bak")
+        os.replace(new_path, dst)
+    except Exception as ex:
+        UPD["err"] = str(ex)[:160]
+        return False
+    if restart:
+        try:
+            exe = getattr(sys, "executable", "")
+            if exe:
+                subprocess.Popen([exe, dst], cwd=os.path.dirname(dst), close_fds=True)
+        except Exception:
+            pass
+    return True
+
 
 CFG = dict(
     ped_radius=64,
@@ -1420,6 +1583,11 @@ class App:
         self.raw_prev = {}
         self.diag_frames = 0
         self.focus_window()
+        # 后台悄悄问一次有没有新版本，别卡启动
+        try:
+            threading.Thread(target=check_update, daemon=True).start()
+        except Exception:
+            pass
 
     def focus_window(self):
         if not HAS_RAW:
@@ -1646,6 +1814,41 @@ class App:
         self.button(w, pygame.Rect(146, 720, 226, 56), "开始 · 对 AI", "start_ai", solid=True)
         self.button(w, pygame.Rect(392, 720, 200, 56), "双人同屏", "start_pvp")
         self.r.text(w, "90 秒一局 · 桌面直接运行", 13, (110, 100, 82), (146, 792), alpha=150)
+        self.draw_update_badge(w)
+
+    def draw_update_badge(self, w):
+        """开始页右下角的一块小牌：常显版本号，有新版本时压一行红字。"""
+        st = UPD["state"]
+        box = pygame.Rect(1064, 716, 356, 72)
+        panel = pygame.Surface(box.size, pygame.SRCALPHA)
+        panel.fill((10, 8, 6, 152))
+        w.blit(panel, box.topleft)
+        pygame.draw.rect(w, (56, 48, 37), box, 1)
+
+        self.r.text(w, "v" + APP_VERSION, 15, (168, 150, 124), (box.x + 16, box.y + 24), serif=True, alpha=215)
+        self.r.text(w, "RULESET " + RULESET, 10, (104, 92, 74), (box.x + 16, box.y + 48), alpha=150)
+
+        if st == "found":
+            head = "新版 " + UPD["version"] + " · 按 U 更新"
+            col = COL_RED
+            tail = (UPD["notes"] or "")[:26]
+        elif st == "downloading":
+            head, col, tail = "正在下载新版本…", (206, 182, 142), ""
+        elif st == "ready":
+            head, col, tail = "已下载 · 按 U 重启生效", COL_RED, ""
+        elif st == "latest":
+            head, col, tail = "已是最新", (140, 126, 104), ""
+        elif st == "checking":
+            head, col, tail = "检查中…", (126, 114, 94), ""
+        elif st == "error":
+            head, col, tail = "更新源暂不可达", (122, 110, 92), ""
+        else:
+            head, col, tail = "", (140, 126, 104), ""
+
+        if head:
+            self.r.text(w, head, 14, col, (box.right - 16, box.y + 20), align="right", alpha=232)
+        if tail:
+            self.r.text(w, tail, 11, (146, 130, 106), (box.right - 16, box.y + 44), align="right", alpha=180)
 
     def button(self, w, rect, label, action, solid=False):
         hovered = rect.collidepoint(self.mouse_world())
@@ -1730,6 +1933,8 @@ class App:
                 self.do("start_ai")
             elif e.key == pygame.K_2 and self.scene == "start":
                 self.do("start_pvp")
+            elif e.key == pygame.K_u and self.scene == "start":
+                self.request_update()
             elif e.key in (pygame.K_RETURN, pygame.K_SPACE) and self.scene == "end":
                 self.do("again")
         elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
@@ -1739,11 +1944,22 @@ class App:
                     break
 
     def raw_edges(self):
-        for name in ("esc", "m", "r", "f1", "enter", "space", "2"):
+        for name in ("esc", "m", "r", "f1", "enter", "space", "2", "u"):
             down = key_down(name)
             if down and not self.raw_prev.get(name, False) and self.boot_guard <= 0:
                 self.on_raw(name)
             self.raw_prev[name] = down
+
+    def request_update(self):
+        st = UPD["state"]
+        if st in ("found",):
+            UPD["state"] = "downloading"
+            threading.Thread(target=download_update, daemon=True).start()
+        elif st == "ready":
+            if apply_update(restart=True):
+                self.running = False
+        else:
+            threading.Thread(target=check_update, daemon=True).start()
 
     def on_raw(self, name):
         if name == "esc":
@@ -1752,6 +1968,8 @@ class App:
             self.muted = not self.muted
         elif name == "f1":
             self.debug = not self.debug
+        elif name == "u" and self.scene == "start":
+            self.request_update()
         elif name == "r" and self.scene == "play":
             self.game.start(self.game.mode)
         elif name == "2" and self.scene == "start":
@@ -1837,6 +2055,9 @@ class App:
 
             pygame.transform.smoothscale(self.world, (SCREEN_W, SCREEN_H), self.screen)
             pygame.display.flip()
+        # 退出时若新版已下好，顺手换掉，下次启动直接生效
+        if UPD["state"] == "ready":
+            apply_update(restart=False)
         pygame.quit()
 
 
